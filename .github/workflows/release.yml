@@ -37,7 +37,8 @@ jobs:
     - name: Push to NuGet
       shell: pwsh
       run: |
-        $packages = Get-ChildItem artifacts -File | Where-Object { $_.Extension -in '.nupkg', '.snupkg' }
+        # dotnet nuget push also uploads the adjacent .snupkg symbol package.
+        $packages = Get-ChildItem artifacts -File -Filter *.nupkg
         foreach ($package in $packages) {
           Write-Host "Pushing $($package.Name)"
           dotnet nuget push $package.FullName --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
