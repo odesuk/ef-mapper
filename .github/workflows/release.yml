@@ -3,40 +3,48 @@ name: Release
 on:
   push:
     tags:
-    - '*.*.*'
+      - 'v*'
+  workflow_dispatch:
+
 permissions:
   contents: read
+  id-token: write # enables GitHub OIDC, required by NuGet Trusted Publishing
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
+  publish:
     runs-on: windows-latest
     steps:
     - name: Checkout
       uses: actions/checkout@v4
       with:
         fetch-depth: 0
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
     - name: Install SQL Local DB
       run: ./Setup.ps1
       shell: pwsh
-    - name: Build and Test
+    - name: Build, test and pack
       run: ./Build.ps1
       shell: pwsh
-    - name: Push to MyGet
-      env:
-        NUGET_URL: https://www.myget.org/F/automapperdev/api/v3/index.json
-        NUGET_API_KEY: ${{ secrets.MYGET_CI_API_KEY }}
-      run: ./Push.ps1
-      shell: pwsh
+    - name: NuGet login (OIDC -> temporary API key)
+      uses: NuGet/login@v1
+      id: login
+      with:
+        # nuget.org profile name (not email). Add it as a repository secret.
+        user: ${{ secrets.NUGET_USER }}
     - name: Push to NuGet
-      env:
-        NUGET_URL: https://api.nuget.org/v3/index.json
-        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-      run: ./Push.ps1
       shell: pwsh
+      run: |
+        $packages = Get-ChildItem artifacts -File | Where-Object { $_.Extension -in '.nupkg', '.snupkg' }
+        foreach ($package in $packages) {
+          Write-Host "Pushing $($package.Name)"
+          dotnet nuget push $package.FullName --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+          if ($LASTEXITCODE -ne 0) { throw "Push failed for $($package.Name)" }
+        }
     - name: Artifacts
       uses: actions/upload-artifact@v4
       with:
         name: artifacts
-        path: artifacts/**/*
+        path: artifacts/**
