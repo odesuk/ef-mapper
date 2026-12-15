@@ -82,7 +82,7 @@ expressions) keep their names and signatures.
 
 ## Compatibility
 
-- Target framework: `net10.0` (usable from .NET 10 and later).
+- Target framework: `net10.0` (usable from .NET 10 and later; tested on .NET 10 and .NET 11).
 - API surface is kept aligned with AutoMapper 13.x.
 
 ## License
