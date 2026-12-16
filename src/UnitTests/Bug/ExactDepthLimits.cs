@@ -298,17 +298,19 @@ public class ExactDepthLimits
         result.Next.Parent.ShouldBeSameAs(result);
     }
 
-    // Parent is declared before Next, so each level's cache hit happens before the deeper descent.
+    // Parent is declared before Next and Other, so each level's cache hit happens before the deeper descent.
     public class BackRefFirst
     {
         public BackRefFirst Parent { get; set; }
         public BackRefFirst Next { get; set; }
+        public BackRefFirst Other { get; set; }
     }
 
     public class BackRefFirstDto
     {
         public BackRefFirstDto Parent { get; set; }
         public BackRefFirstDto Next { get; set; }
+        public BackRefFirstDto Other { get; set; }
     }
 
     [Fact]
@@ -316,17 +318,23 @@ public class ExactDepthLimits
     {
         var mapper = new MapperConfiguration(cfg => cfg.CreateMap<BackRefFirst, BackRefFirstDto>().MaxDepth(5).PreserveReferences()).CreateMapper();
         var root = new BackRefFirst();
-        var current = root;
+        BackRefFirst next = root, other = root;
         for (int i = 1; i < 100; i++)
         {
-            current.Next = new BackRefFirst { Parent = current };
-            current = current.Next;
+            next.Next = new BackRefFirst { Parent = next };
+            next = next.Next;
+            other.Other = new BackRefFirst { Parent = other };
+            other = other.Other;
         }
         var result = mapper.Map<BackRefFirstDto>(root);
+        // Both subtrees are mapped after cache hits: a hit that decrements makes a chain too deep,
+        // a hit that increments makes it too shallow, so each chain must have exactly MaxDepth levels.
         Levels(result, n => n.Next).ShouldBe(5);
-        // Each Parent is a cache hit mapped before Next; a hit that decrements would let the chain run deeper.
+        Levels(result, n => n.Other).ShouldBe(5);
         result.Next.Parent.ShouldBeSameAs(result);
         result.Next.Next.Parent.ShouldBeSameAs(result.Next);
+        result.Other.Parent.ShouldBeSameAs(result);
+        result.Other.Other.Parent.ShouldBeSameAs(result.Other);
     }
 
     // e. two sibling subtrees of one type pair in one Map call both reach the full depth

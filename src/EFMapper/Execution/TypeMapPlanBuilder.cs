@@ -176,6 +176,9 @@ public ref struct TypeMapPlanBuilder(IGlobalConfiguration configuration, TypeMap
             // objects there, so the depth has to be counted first (CVE-2026-128082). The increment
             // stays outside the try, and the decrement runs in a finally (try/finally only, no catch
             // and rethrow), so a nested exception that user code swallows doesn't leave the counter raised.
+            // Invariant: the finally must only undo an increment that happened, so the try must not wrap
+            // the increment, the depth check or the cache hit, or a mapping could lower the counter
+            // and pass MaxDepth (CVE-2026-32933).
             typeMapExpression = Constant(_typeMap);
             actions.Add(Call(ContextParameter, IncTypeDepthInfo, typeMapExpression));
         }
