@@ -219,7 +219,7 @@ public class ExactDepthLimits
         Levels(result, n => n.Next).ShouldBe(20);
     }
 
-    // d. user code swallows a nested mapping exception: the decrement is skipped (no try/finally)
+    // d. user code swallows a nested mapping exception: the decrement runs in a finally, so the counter is restored
 
     static MapperConfiguration PoisonConfiguration() => new(cfg => cfg.CreateMap<Poisoned, PoisonedDto>().MaxDepth(10)
         .BeforeMap((src, dest, ctx) =>
@@ -260,11 +260,42 @@ public class ExactDepthLimits
     }
 
     [Fact]
-    public void A_swallowed_nested_exception_leaves_the_counter_raised_so_the_limit_trips_earlier()
+    public void A_swallowed_nested_exception_restores_the_counter_so_the_poisoned_map_still_maps_exactly_10_levels()
     {
-        // Each level swallows one failed nested map, which leaves its increment in place.
+        // Each level swallows one failed nested map; its decrement runs in a finally.
         var mapper = PoisonConfiguration().CreateMapper();
-        Levels(mapper.Map<PoisonedDto>(PoisonedChain(100, poison: true), o => { }), n => n.Next).ShouldBe(5);
+        Levels(mapper.Map<PoisonedDto>(PoisonedChain(100, poison: true), o => { }), n => n.Next).ShouldBe(10);
+    }
+
+    // d2. a PreserveReferences cache hit on the path must not touch the counter (CVE-2026-32933)
+
+    public class BackRef
+    {
+        public BackRef Next { get; set; }
+        public BackRef Parent { get; set; }
+    }
+
+    public class BackRefDto
+    {
+        public BackRefDto Next { get; set; }
+        public BackRefDto Parent { get; set; }
+    }
+
+    [Fact]
+    public void A_preserve_references_cache_hit_on_the_path_does_not_change_the_trip_depth()
+    {
+        var mapper = new MapperConfiguration(cfg => cfg.CreateMap<BackRef, BackRefDto>().MaxDepth(5).PreserveReferences()).CreateMapper();
+        var root = new BackRef();
+        var current = root;
+        for (int i = 1; i < 100; i++)
+        {
+            current.Next = new BackRef { Parent = current };
+            current = current.Next;
+        }
+        var result = mapper.Map<BackRefDto>(root);
+        Levels(result, n => n.Next).ShouldBe(5);
+        // Each Parent is a cache hit that returns the destination already mapped for that source.
+        result.Next.Parent.ShouldBeSameAs(result);
     }
 
     // e. two sibling subtrees of one type pair in one Map call both reach the full depth

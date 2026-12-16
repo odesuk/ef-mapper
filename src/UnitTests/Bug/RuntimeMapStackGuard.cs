@@ -140,6 +140,23 @@ public class RuntimeMapStackGuard
         ShouldFailWithInsufficientStack(() => mapper.Map<NodeDto>(root, _ => { }));
     });
 
+    // C4: the depth counter is restored in a finally, so a MaxDepth far above what the stack allows
+    // must still surface InsufficientExecutionStackException, not crash or throw KeyNotFoundException
+    // while the finally blocks unwind.
+    [Fact]
+    public void Should_guard_a_huge_max_depth_and_unwind_the_counter() => OnSmallStack(() =>
+    {
+        var mapper = new MapperConfiguration(cfg => cfg.CreateMap<Node, NodeDto>().MaxDepth(1_000_000)).CreateMapper();
+        var root = new Node();
+        var current = root;
+        for (int i = 0; i < TooDeep; i++)
+        {
+            current.Next = new Node();
+            current = current.Next;
+        }
+        ShouldFailWithInsufficientStack(() => mapper.Map<NodeDto>(root));
+    });
+
     [Fact]
     public void Should_map_shallow_dictionary_source()
     {

@@ -173,18 +173,21 @@ public ref struct TypeMapPlanBuilder(IGlobalConfiguration configuration, TypeMap
         if (hasMaxDepth)
         {
             // Count this level before creating the destination: constructor parameters map child
-            // objects there, so the depth has to be counted first (CVE-2026-128082).
+            // objects there, so the depth has to be counted first (CVE-2026-128082). The increment
+            // stays outside the try, and the decrement runs in a finally (try/finally only, no catch
+            // and rethrow), so a nested exception that user code swallows doesn't leave the counter raised.
             typeMapExpression = Constant(_typeMap);
             actions.Add(Call(ContextParameter, IncTypeDepthInfo, typeMapExpression));
         }
-        actions.Add(createDestination);
-        AddBeforeMap(actions);
-        AddPropertyMaps(actions);
-        AddPathMaps(actions);
-        AddAfterMap(actions);
+        List<Expression> body = hasMaxDepth ? [] : actions;
+        body.Add(createDestination);
+        AddBeforeMap(body);
+        AddPropertyMaps(body);
+        AddPathMaps(body);
+        AddAfterMap(body);
         if (hasMaxDepth)
         {
-            actions.Add(Call(ContextParameter, DecTypeDepthInfo, typeMapExpression));
+            actions.Add(TryFinally(Block(typeof(void), body), Call(ContextParameter, DecTypeDepthInfo, typeMapExpression)));
         }
         actions.Add(_destination);
         return Block(actions);
