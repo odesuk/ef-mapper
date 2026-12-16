@@ -298,6 +298,37 @@ public class ExactDepthLimits
         result.Next.Parent.ShouldBeSameAs(result);
     }
 
+    // Parent is declared before Next, so each level's cache hit happens before the deeper descent.
+    public class BackRefFirst
+    {
+        public BackRefFirst Parent { get; set; }
+        public BackRefFirst Next { get; set; }
+    }
+
+    public class BackRefFirstDto
+    {
+        public BackRefFirstDto Parent { get; set; }
+        public BackRefFirstDto Next { get; set; }
+    }
+
+    [Fact]
+    public void A_preserve_references_cache_hit_before_the_descent_does_not_change_the_trip_depth()
+    {
+        var mapper = new MapperConfiguration(cfg => cfg.CreateMap<BackRefFirst, BackRefFirstDto>().MaxDepth(5).PreserveReferences()).CreateMapper();
+        var root = new BackRefFirst();
+        var current = root;
+        for (int i = 1; i < 100; i++)
+        {
+            current.Next = new BackRefFirst { Parent = current };
+            current = current.Next;
+        }
+        var result = mapper.Map<BackRefFirstDto>(root);
+        Levels(result, n => n.Next).ShouldBe(5);
+        // Each Parent is a cache hit mapped before Next; a hit that decrements would let the chain run deeper.
+        result.Next.Parent.ShouldBeSameAs(result);
+        result.Next.Next.Parent.ShouldBeSameAs(result.Next);
+    }
+
     // e. two sibling subtrees of one type pair in one Map call both reach the full depth
 
     [Fact]
