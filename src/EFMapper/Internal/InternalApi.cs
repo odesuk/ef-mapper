@@ -119,6 +119,7 @@ public interface IGlobalConfiguration : IConfigurationProvider
     IObjectMapper FindMapper(TypePair types);
     IProjectionBuilder ProjectionBuilder { get; }
     Func<TSource, TDestination, ResolutionContext, TDestination> GetExecutionPlan<TSource, TDestination>(in MapRequest mapRequest);
+    Delegate GetExecutionPlan(in MapRequest mapRequest);
     void RegisterTypeMap(TypeMap typeMap);
     /// <summary>
     /// Builds the execution plan used to map the source to destination.
