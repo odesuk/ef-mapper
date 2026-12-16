@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 namespace EFMapper;
 /// <summary>
 /// Context information regarding resolution of a destination value
@@ -76,8 +77,19 @@ public sealed class ResolutionContext : IInternalRuntimeMapper
     private Func<Type, object> ServiceCtor() => _options?.ServiceCtor ?? _mapper.ServiceCtor;
     internal object GetDestination(object source, Type destinationType) => InstanceCache.GetValueOrDefault(new(source, destinationType));
     internal void CacheDestination(object source, Type destinationType, object destination) => InstanceCache[new(source, destinationType)] = destination;
-    internal void IncrementTypeDepth(TypeMap typeMap) => TypeDepth[typeMap.Types]++;
-    internal void DecrementTypeDepth(TypeMap typeMap) => TypeDepth[typeMap.Types]--;
+    internal void IncrementTypeDepth(TypeMap typeMap)
+    {
+        ref int depth = ref CollectionsMarshal.GetValueRefOrNullRef(TypeDepth, typeMap.Types);
+        // defensive: the emitted plan always calls OverTypeDepth first, which creates the key
+        if (Unsafe.IsNullRef(ref depth)) throw new KeyNotFoundException();
+        depth++;
+    }
+    internal void DecrementTypeDepth(TypeMap typeMap)
+    {
+        ref int depth = ref CollectionsMarshal.GetValueRefOrNullRef(TypeDepth, typeMap.Types);
+        if (Unsafe.IsNullRef(ref depth)) throw new KeyNotFoundException();
+        depth--;
+    }
     internal bool OverTypeDepth(TypeMap typeMap)
     {
         if (!TypeDepth.TryGetValue(typeMap.Types, out int depth))
