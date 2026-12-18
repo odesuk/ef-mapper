@@ -199,6 +199,9 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         TypePair requestedTypes = new(typeof(TSource), typeof(TDestination));
         TypePair runtimeTypes = new(source?.GetType() ?? sourceType ?? typeof(TSource), destination?.GetType() ?? destinationType ?? typeof(TDestination));
         MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
-        return ((Func<TSource, TDestination, ResolutionContext, TDestination>)_configuration.GetExecutionPlan(in mapRequest))(source, destination, context);
+        var plan = _configuration is MapperConfiguration configuration
+            ? (Func<TSource, TDestination, ResolutionContext, TDestination>)configuration.GetExecutionPlan(in mapRequest)
+            : _configuration.GetExecutionPlan<TSource, TDestination>(in mapRequest);
+        return plan(source, destination, context);
     }
 }

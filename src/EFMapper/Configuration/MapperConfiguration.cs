@@ -253,8 +253,7 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     }
     Func<TSource, TDestination, ResolutionContext, TDestination> IGlobalConfiguration.GetExecutionPlan<TSource, TDestination>(in MapRequest mapRequest)
         => (Func<TSource, TDestination, ResolutionContext, TDestination>)GetExecutionPlan(mapRequest);
-    Delegate IGlobalConfiguration.GetExecutionPlan(in MapRequest mapRequest) => GetExecutionPlan(mapRequest);
-    private Delegate GetExecutionPlan(in MapRequest mapRequest) => _executionPlans.GetOrAdd(mapRequest);
+    internal Delegate GetExecutionPlan(in MapRequest mapRequest) => _executionPlans.GetOrAdd(mapRequest);
     TypeMap IGlobalConfiguration.ResolveAssociatedTypeMap(TypePair types)
     {
         var typeMap = ResolveTypeMap(types);

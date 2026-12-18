@@ -11,6 +11,7 @@ public sealed class FromStringDictionaryMapper : IObjectMapper
     {
         boxedDestination ??= ObjectFactory.CreateInstance(destinationType);
         int matchedCount = 0;
+        Dictionary<string, (object Value, int Count)> trimmedMatches = null;
         foreach (var member in profileMap.CreateTypeDetails(destinationType).WriteAccessors)
         {
             var (value, count) = MatchSource(member.Name);
@@ -37,12 +38,22 @@ public sealed class FromStringDictionaryMapper : IObjectMapper
             {
                 return (value, 1);
             }
-            var matches = source.Where(s => s.Key.Trim() == name).Select(s=>s.Value).ToArray();
-            if (matches.Length == 1)
+            // Let the source comparer handle exact matches. Index padded keys once on the first miss.
+            if (trimmedMatches == null)
             {
-                return (matches[0], 1);
+                trimmedMatches = new(StringComparer.Ordinal);
+                foreach (var pair in source)
+                {
+                    var key = pair.Key.Trim();
+                    if (key.Length != pair.Key.Length)
+                    {
+                        trimmedMatches.TryGetValue(key, out var match);
+                        trimmedMatches[key] = (pair.Value, match.Count + 1);
+                    }
+                }
             }
-            return (null, matches.Length);
+            trimmedMatches.TryGetValue(name, out var result);
+            return result;
         }
         void MapInnerProperties()
         {

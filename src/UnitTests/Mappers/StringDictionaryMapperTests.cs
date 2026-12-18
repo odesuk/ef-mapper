@@ -164,6 +164,18 @@ public class When_mapping_from_StringDictionary_with_whitespace : NonValidatingS
         _destination.Bar.ShouldBe("Bar");
         _destination.Baz.ShouldBe(2);
     }
+
+    [Fact]
+    public void Should_prefer_the_source_comparer_over_duplicate_padded_keys()
+    {
+        var source = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+        {
+            [" Foo"] = "first", [" Bar"] = "second", ["Bar "] = "third", ["BAR"] = "exact"
+        };
+        var destination = Mapper.Map<Destination>(source);
+        destination.Foo.ShouldBe("first");
+        destination.Bar.ShouldBe("exact");
+    }
 }
 
 public class When_mapping_from_StringDictionary_multiple_matching_keys : NonValidatingSpecBase
