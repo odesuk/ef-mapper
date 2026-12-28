@@ -196,26 +196,24 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         // members typed as object or an interface, recursive type converters). Fail with a catchable
         // exception before the stack overflows (CVE-2026-128081).
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
-        TypePair requestedTypes = new(typeof(TSource), typeof(TDestination));
-        TypePair runtimeTypes = new(source?.GetType() ?? sourceType ?? typeof(TSource), destination?.GetType() ?? destinationType ?? typeof(TDestination));
-        Delegate plan;
-        if (_configuration is MapperConfiguration configuration)
-        {
-            var pairId = PairId<TSource, TDestination>.Value;
-            plan = configuration.PlanCache.Find(pairId, runtimeTypes.SourceType, runtimeTypes.DestinationType);
-            if (plan == null)
-            {
-                MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
-                plan = configuration.GetExecutionPlan(in mapRequest);
-                // only a plan that compiled gets here; the dictionary throws for a failed one again on every call
-                configuration.PlanCache.Add(pairId, runtimeTypes.SourceType, runtimeTypes.DestinationType, plan);
-            }
-        }
-        else
-        {
-            MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
-            plan = _configuration.GetExecutionPlan<TSource, TDestination>(in mapRequest);
-        }
+        // This frame is on the stack once for each nested run-time map, so all that only a miss needs is in LoadPlan.
+        var runtimeSourceType = source?.GetType() ?? sourceType ?? typeof(TSource);
+        var runtimeDestinationType = destination?.GetType() ?? destinationType ?? typeof(TDestination);
+        var plan = (_configuration as MapperConfiguration)?.PlanCache.Find(PairId<TSource, TDestination>.Value, runtimeSourceType, runtimeDestinationType)
+            ?? LoadPlan<TSource, TDestination>(runtimeSourceType, runtimeDestinationType, memberMap);
         return ((Func<TSource, TDestination, ResolutionContext, TDestination>)plan)(source, destination, context);
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private Delegate LoadPlan<TSource, TDestination>(Type sourceType, Type destinationType, MemberMap memberMap)
+    {
+        MapRequest mapRequest = new(new(typeof(TSource), typeof(TDestination)), new(sourceType, destinationType), memberMap);
+        if (_configuration is not MapperConfiguration configuration)
+        {
+            return _configuration.GetExecutionPlan<TSource, TDestination>(in mapRequest);
+        }
+        var plan = configuration.GetExecutionPlan(in mapRequest);
+        // only a plan that compiled gets here; the dictionary throws for a failed one again on every call
+        configuration.PlanCache.Add(PairId<TSource, TDestination>.Value, sourceType, destinationType, plan);
+        return plan;
     }
 }

@@ -340,14 +340,39 @@ public class PlanCacheTests
     {
         var cache = Field(Plain(), "PlanCache");
         Action plan = () => { };
-        Add(cache, 10, plan);
+        // the table must first be longer than half the limit, so that doubling it would pass the limit
+        Add(cache, 5000, plan);
         var length = Table(cache).Length;
         Add(cache, 8192, plan);
         Find(cache, 8192).ShouldBeNull();
         Table(cache).Length.ShouldBe(length);
         ShouldFinishWhileLocked(cache, () => Add(cache, 8192, plan));
         Add(cache, 8191, plan);
+        Table(cache).Length.ShouldBeLessThanOrEqualTo(8192);
         Find(cache, 8191).ShouldBeSameAs(plan);
-        Find(cache, 10).ShouldBeSameAs(plan);
+        Find(cache, 5000).ShouldBeSameAs(plan);
+    }
+
+    [Fact]
+    public void Add_checks_for_a_full_pair_again_under_the_lock()
+    {
+        var cache = Field(Plain(), "PlanCache");
+        var add = cache.GetType().GetMethod("Add").CreateDelegate<Action<int, Type, Type, Delegate>>(cache);
+        Action plan = () => { };
+        foreach (var type in new[] { typeof(One), typeof(Two), typeof(Three) })
+        {
+            add(10, type, typeof(Destination), plan);
+        }
+        var late = new Thread(() => add(10, typeof(Five), typeof(Destination), plan));
+        lock (Field(cache, "_lock"))
+        {
+            late.Start();
+            // it saw 3 entries before the lock and now waits for the lock, while this thread adds the 4th
+            SpinWait.SpinUntil(() => (late.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(20))
+                .ShouldBeTrue("the call did not wait for the lock of the plan cache");
+            add(10, typeof(Four), typeof(Destination), plan);
+        }
+        late.Join();
+        ((Array)Table(cache).GetValue(10)).Length.ShouldBe(4);
     }
 }
