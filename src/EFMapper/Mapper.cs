@@ -198,10 +198,24 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         TypePair requestedTypes = new(typeof(TSource), typeof(TDestination));
         TypePair runtimeTypes = new(source?.GetType() ?? sourceType ?? typeof(TSource), destination?.GetType() ?? destinationType ?? typeof(TDestination));
-        MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
-        var plan = _configuration is MapperConfiguration configuration
-            ? (Func<TSource, TDestination, ResolutionContext, TDestination>)configuration.GetExecutionPlan(in mapRequest)
-            : _configuration.GetExecutionPlan<TSource, TDestination>(in mapRequest);
-        return plan(source, destination, context);
+        Delegate plan;
+        if (_configuration is MapperConfiguration configuration)
+        {
+            var pairId = PairId<TSource, TDestination>.Value;
+            plan = configuration.PlanCache.Find(pairId, runtimeTypes.SourceType, runtimeTypes.DestinationType);
+            if (plan == null)
+            {
+                MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
+                plan = configuration.GetExecutionPlan(in mapRequest);
+                // only a plan that compiled gets here; the dictionary throws for a failed one again on every call
+                configuration.PlanCache.Add(pairId, runtimeTypes.SourceType, runtimeTypes.DestinationType, plan);
+            }
+        }
+        else
+        {
+            MapRequest mapRequest = new(requestedTypes, runtimeTypes, memberMap);
+            plan = _configuration.GetExecutionPlan<TSource, TDestination>(in mapRequest);
+        }
+        return ((Func<TSource, TDestination, ResolutionContext, TDestination>)plan)(source, destination, context);
     }
 }
