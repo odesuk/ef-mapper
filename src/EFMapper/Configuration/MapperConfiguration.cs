@@ -43,6 +43,7 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     private readonly LockingConcurrentDictionary<TypePair, TypeMap> _runtimeMaps;
     private LazyValue<ProjectionBuilder> _projectionBuilder;
     private readonly LockingConcurrentDictionary<MapRequest, Delegate> _executionPlans;
+    internal readonly PlanCache PlanCache = new();
     private readonly MapperConfigurationExpression _configurationExpression;
     private readonly Features<IRuntimeFeature> _features = new();
     private readonly bool _hasOpenMaps;
