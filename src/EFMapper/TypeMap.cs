@@ -205,7 +205,7 @@ public sealed class TypeMap
         }
         _sealed = true;
         _details?.Seal(configuration, this);
-        MapExpression = Projection ? EmptyLambda : CreateMapperLambda(configuration);
+        MapExpression = Projection ? EmptyLambda : DepthElision.Apply(configuration, this, CreateMapperLambda(configuration));
         SourceTypeDetails = null;
         DestinationTypeDetails = null;
     }

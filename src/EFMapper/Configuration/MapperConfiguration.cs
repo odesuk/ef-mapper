@@ -44,6 +44,8 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     private LazyValue<ProjectionBuilder> _projectionBuilder;
     private readonly LockingConcurrentDictionary<MapRequest, Delegate> _executionPlans;
     internal readonly PlanCache PlanCache = new();
+    // keeps every depth counter until the whole configuration is known; a map sealed before that keeps its own
+    internal bool KeepsDepthCounters = true;
     private readonly MapperConfigurationExpression _configurationExpression;
     private readonly Features<IRuntimeFeature> _features = new();
     private readonly bool _hasOpenMaps;
@@ -129,6 +131,8 @@ public sealed class MapperConfiguration : IGlobalConfiguration
                     _resolvedMaps.TryAdd(new(derivedMap.SourceType, typeMap.DestinationType), derivedMap);
                 }
             }
+            // shortcut: an open generic map keeps all counters, its closed maps do not exist yet to be scanned
+            KeepsDepthCounters = _hasOpenMaps || DepthElision.UserCodeCanReceiveContext(this);
             foreach (var typeMap in _configuredMaps.Values)
             {
                 typeMap.Seal(this);

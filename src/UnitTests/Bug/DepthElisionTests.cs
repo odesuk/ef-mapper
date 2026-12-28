@@ -1,3 +1,7 @@
+using System.Linq.Expressions;
+using EFMapper.Internal;
+using EFMapper.Internal.Mappers;
+
 namespace EFMapper.UnitTests.Bug;
 
 // The depth limit (CVE-2026-32933, CVE-2026-128081, CVE-2026-128082) stops recursion through deep and shared input.
@@ -415,5 +419,364 @@ public class DepthElisionTests
         var child = new Shared();
         var result = mapper.Map<List<ItemDto>>(new List<Item> { new() { Child = child }, new() { Child = child } });
         result[1].Child.ShouldBeSameAs(result[0].Child);
+    }
+
+    // shape: which plans run without the counter
+
+    public class Flat
+    {
+        public int Value { get; set; }
+    }
+
+    public class FlatDto
+    {
+        public int Value { get; set; }
+    }
+
+    public class FlatList
+    {
+        public List<Flat> Items { get; set; }
+    }
+
+    public class FlatListDto
+    {
+        public List<FlatDto> Items { get; set; }
+    }
+
+    public class FlatParent
+    {
+        public Flat Child { get; set; }
+    }
+
+    public class FlatParentDto
+    {
+        public FlatDto Child { get; set; }
+    }
+
+    public class ObjectParent
+    {
+        public object Child { get; set; }
+    }
+
+    public class ObjectParentDto
+    {
+        public FlatDto Child { get; set; }
+    }
+
+    public class InlinedParent
+    {
+        public ObjectParent Child { get; set; }
+    }
+
+    public class InlinedParentDto
+    {
+        public ObjectParentDto Child { get; set; }
+    }
+
+    public class Envelope<T>
+    {
+        public T Value { get; set; }
+    }
+
+    public class EnvelopeDto<T>
+    {
+        public T Value { get; set; }
+    }
+
+    public class Letter
+    {
+        public Envelope<int> Inner { get; set; }
+    }
+
+    // calls to the context and counter try blocks, in the plan and in the plans it invokes
+    class ContextCalls : ExpressionVisitor
+    {
+        public readonly List<string> Found = [];
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.Method.DeclaringType == typeof(ResolutionContext))
+            {
+                Found.Add(node.Method.Name);
+            }
+            return base.VisitMethodCall(node);
+        }
+
+        protected override Expression VisitTry(TryExpression node)
+        {
+            if (node.Finally is MethodCallExpression { Method.Name: "DecrementTypeDepth" })
+            {
+                Found.Add("counter try");
+            }
+            return base.VisitTry(node);
+        }
+    }
+
+    static List<string> Calls(MapperConfiguration configuration, Type source, Type destination)
+    {
+        var calls = new ContextCalls();
+        calls.Visit(configuration.BuildExecutionPlan(source, destination));
+        return calls.Found;
+    }
+
+    static void ShouldHaveNoCounter<TSource, TDestination>(MapperConfiguration configuration) =>
+        Calls(configuration, typeof(TSource), typeof(TDestination)).ShouldBeEmpty();
+
+    static void ShouldHaveCounter<TSource, TDestination>(MapperConfiguration configuration)
+    {
+        var calls = Calls(configuration, typeof(TSource), typeof(TDestination));
+        calls.ShouldContain("IncrementTypeDepth");
+        calls.ShouldContain("counter try");
+    }
+
+    [Fact]
+    public void A_flat_MaxDepth_1_map_has_no_counter() =>
+        ShouldHaveNoCounter<Flat, FlatDto>(Configure(cfg => cfg.CreateMap<Flat, FlatDto>().MaxDepth(1)));
+
+    [Fact]
+    public void A_MaxDepth_32_map_with_a_list_of_flat_items_has_no_counter()
+    {
+        var configuration = Configure(cfg =>
+        {
+            cfg.CreateMap<FlatList, FlatListDto>().MaxDepth(32);
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        });
+        ShouldHaveNoCounter<FlatList, FlatListDto>(configuration);
+        configuration.CreateMapper().Map<FlatListDto>(new FlatList { Items = [new() { Value = 3 }] })
+            .Items.ShouldHaveSingleItem().Value.ShouldBe(3);
+    }
+
+    [Fact]
+    public void A_map_with_a_nested_flat_map_that_has_MaxDepth_has_no_counter()
+    {
+        var configuration = Configure(cfg =>
+        {
+            cfg.CreateMap<FlatParent, FlatParentDto>().MaxDepth(1);
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        });
+        ShouldHaveNoCounter<FlatParent, FlatParentDto>(configuration);
+        configuration.CreateMapper().Map<FlatParentDto>(new FlatParent { Child = new() { Value = 3 } }).Child.Value.ShouldBe(3);
+    }
+
+    [Fact]
+    public void A_recursive_map_keeps_its_counter() =>
+        ShouldHaveCounter<Node, NodeDto>(Configure(cfg => cfg.CreateMap<Node, NodeDto>().MaxDepth(5)));
+
+    [Fact]
+    public void A_map_with_an_object_member_keeps_its_counter() =>
+        ShouldHaveCounter<ObjectParent, ObjectParentDto>(Configure(cfg =>
+        {
+            cfg.CreateMap<ObjectParent, ObjectParentDto>().MaxDepth(1);
+            cfg.CreateMap<Flat, FlatDto>();
+        }));
+
+    [Fact]
+    public void Use_inside_an_inlined_nested_map()
+    {
+        var configuration = Configure(cfg =>
+        {
+            cfg.CreateMap<InlinedParent, InlinedParentDto>().MaxDepth(1);
+            cfg.CreateMap<ObjectParent, ObjectParentDto>();
+            cfg.CreateMap<Flat, FlatDto>();
+        });
+        ShouldHaveCounter<InlinedParent, InlinedParentDto>(configuration);
+    }
+
+    [Fact]
+    public void A_map_that_preserves_references_keeps_its_counter() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg => cfg.CreateMap<Flat, FlatDto>().MaxDepth(1).PreserveReferences()));
+
+    [Fact]
+    public void An_inherited_member_of_a_base_map_keeps_the_counter() =>
+        ShouldHaveCounter<DerivedPathSource, DerivedPathTarget>(Configure(cfg =>
+        {
+            cfg.CreateMap<PathSource, PathTarget>().MaxDepth(1).ForPath(d => d.Holder.Items, o => o.MapFrom(s => s.Items));
+            cfg.CreateMap<DerivedPathSource, DerivedPathTarget>().IncludeBase<PathSource, PathTarget>();
+        }));
+
+    [Fact]
+    public void An_open_generic_map_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.CreateMap(typeof(Envelope<>), typeof(EnvelopeDto<>));
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    [Fact]
+    public void Closed_generic_sealed_during_Configure() =>
+        ShouldHaveCounter<Envelope<int>, EnvelopeDto<int>>(Configure(cfg =>
+        {
+            cfg.CreateMap(typeof(Envelope<>), typeof(EnvelopeDto<>)).MaxDepth(1);
+            cfg.CreateMap<Letter, EnvelopeDto<int>>().IncludeMembers(s => s.Inner);
+        }));
+
+    class UnusedMapper : IObjectMapper
+    {
+        public bool IsMatch(TypePair context) => false;
+        public Expression MapExpression(IGlobalConfiguration configuration, ProfileMap profileMap, MemberMap memberMap,
+            Expression sourceExpression, Expression destExpression) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void A_custom_object_mapper_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.Internal().Mappers.Add(new UnusedMapper());
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    public class Plain
+    {
+        public int Value { get; set; }
+    }
+
+    public class PlainDto
+    {
+        public PlainDto()
+        {
+        }
+
+        public PlainDto(int value) => Value = value;
+        public int Value { get; set; }
+    }
+
+    public class PlainCtorDto(int value)
+    {
+        public int Value { get; } = value;
+    }
+
+    public class PlainPathDto
+    {
+        public PlainDto Holder { get; set; }
+    }
+
+    public class PlainTypeConverter : ITypeConverter<Plain, PlainDto>
+    {
+        public PlainDto Convert(Plain source, PlainDto destination, ResolutionContext context) => new();
+    }
+
+    public class PlainResolver : IValueResolver<Plain, PlainDto, int>
+    {
+        public int Resolve(Plain source, PlainDto destination, int destMember, ResolutionContext context) => source.Value;
+    }
+
+    public class PlainMemberResolver : IMemberValueResolver<Plain, PlainDto, int, int>
+    {
+        public int Resolve(Plain source, PlainDto destination, int sourceMember, int destMember, ResolutionContext context) => sourceMember;
+    }
+
+    public class PlainValueConverter : IValueConverter<int, int>
+    {
+        public int Convert(int sourceMember, ResolutionContext context) => sourceMember;
+    }
+
+    public class PlainAction : IMappingAction<Plain, PlainDto>
+    {
+        public void Process(Plain source, PlainDto destination, ResolutionContext context)
+        {
+        }
+    }
+
+    static void UserCode(IMapperConfigurationExpression cfg, string kind)
+    {
+        IMappingExpression<Plain, PlainDto> Map() => cfg.CreateMap<Plain, PlainDto>();
+        switch (kind)
+        {
+            case "before map":
+                Map().BeforeMap((source, destination, context) => { });
+                break;
+            case "after map":
+                Map().AfterMap((source, destination, context) => { });
+                break;
+            case "condition":
+                Map().ForMember(d => d.Value, o => o.Condition((source, destination, member, destMember, context) => true));
+                break;
+            case "precondition":
+                Map().ForMember(d => d.Value, o => o.PreCondition((source, context) => true));
+                break;
+            case "ForPath condition":
+                cfg.CreateMap<Plain, PlainPathDto>().ForPath(d => d.Holder.Value, o =>
+                {
+                    o.MapFrom(s => s.Value);
+                    o.Condition(parameters => true);
+                });
+                break;
+            case "constructor function":
+                Map().ConstructUsing((source, context) => new PlainDto());
+                break;
+            case "ForCtorParam function":
+                cfg.CreateMap<Plain, PlainCtorDto>().ForCtorParam("value", o => o.MapFrom((source, context) => source.Value));
+                break;
+            case "function converter":
+                Map().ConvertUsing((source, destination, context) => new PlainDto());
+                break;
+            case "class converter":
+                Map().ConvertUsing<PlainTypeConverter>();
+                break;
+            case "function resolver":
+                Map().ForMember(d => d.Value, o => o.MapFrom((source, destination, member, context) => source.Value));
+                break;
+            case "class resolver":
+                Map().ForMember(d => d.Value, o => o.MapFrom<PlainResolver>());
+                break;
+            case "member value resolver":
+                Map().ForMember(d => d.Value, o => o.MapFrom<PlainMemberResolver, int>(s => s.Value));
+                break;
+            case "value converter":
+                Map().ForMember(d => d.Value, o => o.ConvertUsing<PlainValueConverter, int>(s => s.Value));
+                break;
+            case "mapping action":
+                Map().AfterMap<PlainAction>();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+    }
+
+    // The unrelated map is the one to look at: the map with the user code keeps its counter in any case.
+    [Theory]
+    [InlineData("before map")]
+    [InlineData("after map")]
+    [InlineData("condition")]
+    [InlineData("precondition")]
+    [InlineData("ForPath condition")]
+    [InlineData("constructor function")]
+    [InlineData("ForCtorParam function")]
+    [InlineData("function converter")]
+    [InlineData("class converter")]
+    [InlineData("function resolver")]
+    [InlineData("class resolver")]
+    [InlineData("member value resolver")]
+    [InlineData("value converter")]
+    [InlineData("mapping action")]
+    public void User_code_that_receives_the_context_keeps_all_counters(string kind) =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            UserCode(cfg, kind);
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    [Fact]
+    public void User_code_without_a_context_parameter_keeps_the_elision()
+    {
+        var configuration = Configure(cfg =>
+        {
+            cfg.CreateMap<Plain, PlainDto>().MaxDepth(1)
+                .ConstructUsing(source => new PlainDto(0))
+                .BeforeMap((source, destination) => { })
+                .AfterMap((source, destination) => destination.Value++)
+                .ForMember(d => d.Value, o =>
+                {
+                    o.PreCondition((Plain source) => true);
+                    o.Condition(source => true);
+                    o.MapFrom((source, destination) => source.Value);
+                });
+            cfg.CreateMap<Plain, PlainPathDto>().ForPath(d => d.Holder.Value, o => o.MapFrom(s => s.Value));
+            cfg.CreateMap<Plain, PlainCtorDto>().ConvertUsing((source, destination) => new PlainCtorDto(source.Value));
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        });
+        ShouldHaveNoCounter<Flat, FlatDto>(configuration);
+        ShouldHaveNoCounter<Plain, PlainDto>(configuration);
+        configuration.CreateMapper().Map<PlainDto>(new Plain { Value = 3 }).Value.ShouldBe(4);
     }
 }
