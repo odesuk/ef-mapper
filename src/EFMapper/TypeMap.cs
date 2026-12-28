@@ -47,6 +47,8 @@ public sealed class TypeMap
     public Features<IRuntimeFeature> Features => Details.Features;
     private TypeMapDetails Details => _details ??= new();
     public bool HasDetails => _details != null;
+    // reads the fields, because the Features getters create the details and the list
+    internal bool HasRuntimeFeatures => _details?.HasRuntimeFeatures is true;
     public void CheckProjection()
     {
         if (Projection)
@@ -300,6 +302,7 @@ public sealed class TypeMap
         public List<SourceMemberConfig> SourceMemberConfigs { get; private set; }
         public List<ValueTransformerConfiguration> ValueTransformerConfigs { get; private set; }
         public Features<IRuntimeFeature> Features => _features ??= new();
+        public bool HasRuntimeFeatures => _features?.Count > 0;
         public void Seal(IGlobalConfiguration configuration, TypeMap thisMap)
         {
             if (InheritedTypeMaps != null)

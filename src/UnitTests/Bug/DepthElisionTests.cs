@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using EFMapper.Features;
 using EFMapper.Internal;
 using EFMapper.Internal.Mappers;
 
@@ -779,4 +780,56 @@ public class DepthElisionTests
         ShouldHaveNoCounter<Plain, PlainDto>(configuration);
         configuration.CreateMapper().Map<PlainDto>(new Plain { Value = 3 }).Value.ShouldBe(4);
     }
+
+    // a runtime feature runs when its map is sealed, so what it adds is not there when the configuration is scanned
+    class SealFeature(LambdaExpression beforeMap = null) : IMappingFeature, IRuntimeFeature
+    {
+        TypeMap _typeMap;
+
+        public void Configure(TypeMap typeMap)
+        {
+            _typeMap = typeMap;
+            typeMap.Features.Set(this);
+        }
+
+        public IMappingFeature Reverse() => null;
+
+        public void Seal(IGlobalConfiguration configuration)
+        {
+            if (beforeMap != null)
+            {
+                _typeMap.AddBeforeMapAction(beforeMap);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_context_mapper_stored_by_a_feature_action_keeps_the_exact_limit_of_an_inner_map()
+    {
+        var keeper = new Keeper();
+        Action<ResolutionContext> keep = context => keeper.Mapper = context.Mapper;
+        Expression<Action<ForkHolder, ForkHolderDto, ResolutionContext>> beforeMap = (source, destination, context) => keep(context);
+        var mapper = Create(cfg =>
+        {
+            cfg.CreateMap<ForkHolder, ForkHolderDto>().MaxDepth(1).SetFeature(new SealFeature(beforeMap));
+            cfg.CreateMap<Fork, ForkDto>().MaxDepth(5)
+                .ForMember(d => d.Left, o => o.MapFrom((source, destination) => source.Left == null ? null : keeper.Mapper.Map<ForkDto>(source.Left)))
+                .ForMember(d => d.Right, o => o.Ignore());
+        });
+
+        var chain = new Fork();
+        for (int i = 1; i < 100; i++)
+        {
+            chain = new Fork { Left = chain };
+        }
+        Levels(mapper.Map<ForkHolderDto>(new ForkHolder { Root = chain }).Root, n => n.Left).ShouldBe(5);
+    }
+
+    [Fact]
+    public void A_map_with_a_runtime_feature_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.CreateMap<Plain, PlainDto>().SetFeature(new SealFeature());
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
 }

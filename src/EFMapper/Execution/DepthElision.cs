@@ -30,6 +30,8 @@ internal static class DepthElision
     static bool IsBuiltIn(object instance) => instance.GetType().Assembly == typeof(DepthElision).Assembly;
 
     static bool MapReceivesContext(TypeMap typeMap) =>
+        // a runtime feature runs when its map is sealed, after this scan, and can add an action that takes the context
+        typeMap.HasRuntimeFeatures ||
         UsesContext(typeMap.CustomCtorFunction?.Body) ||
         typeMap.BeforeMapActions.Any(action => UsesContext(action.Body)) ||
         typeMap.AfterMapActions.Any(action => UsesContext(action.Body)) ||
