@@ -832,4 +832,88 @@ public class DepthElisionTests
             cfg.CreateMap<Plain, PlainDto>().SetFeature(new SealFeature());
             cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
         }));
+
+    // a hand-built lambda can declare the context parameter as a base type or an interface of the context
+    static void TakeContextAs(string kind, IMapperConfigurationExpression cfg, Keeper keeper)
+    {
+        Action<IRuntimeMapper> keep = mapper => keeper.Mapper = mapper;
+        Func<IRuntimeMapper, int, int> resolve = (mapper, value) =>
+        {
+            keeper.Mapper = mapper;
+            return value;
+        };
+        LambdaExpression beforeMap = kind switch
+        {
+            "IRuntimeMapper action" => (Expression<Action<ForkHolder, ForkHolderDto, IRuntimeMapper>>)((source, destination, context) => keep(context)),
+            "object action" => (Expression<Action<ForkHolder, ForkHolderDto, object>>)((source, destination, context) => keep((IRuntimeMapper)context)),
+            _ => null
+        };
+        if (beforeMap != null)
+        {
+            cfg.Internal().ForAllMaps((typeMap, _) =>
+            {
+                if (typeMap.SourceType == typeof(ForkHolder))
+                {
+                    typeMap.AddBeforeMapAction(beforeMap);
+                }
+            });
+            return;
+        }
+        Expression<Func<ForkHolder, ForkHolderDto, int, IRuntimeMapper, int>> resolver =
+            (source, destination, member, context) => resolve(context, source.Mark);
+        cfg.Internal().ForAllPropertyMaps(
+            propertyMap => propertyMap.TypeMap.SourceType == typeof(ForkHolder) && propertyMap.DestinationName == "Mark",
+            (propertyMap, _) => propertyMap.SetResolver(new EFMapper.Execution.FuncResolver(resolver)));
+    }
+
+    [Theory]
+    [InlineData("IRuntimeMapper action")]
+    [InlineData("object action")]
+    [InlineData("IRuntimeMapper resolver")]
+    public void A_context_parameter_of_a_wider_type_keeps_the_exact_limit_of_an_inner_map(string kind)
+    {
+        var keeper = new Keeper();
+        var mapper = Create(cfg =>
+        {
+            TakeContextAs(kind, cfg, keeper);
+            cfg.CreateMap<ForkHolder, ForkHolderDto>().MaxDepth(1);
+            cfg.CreateMap<Fork, ForkDto>().MaxDepth(5)
+                .ForMember(d => d.Left, o => o.MapFrom((source, destination) => source.Left == null ? null : keeper.Mapper.Map<ForkDto>(source.Left)))
+                .ForMember(d => d.Right, o => o.MapFrom((source, destination) => source.Right == null ? null : keeper.Mapper.Map<ForkDto>(source.Right)));
+        });
+
+        var chain = new Fork();
+        for (int i = 1; i < 100; i++)
+        {
+            chain = new Fork { Left = chain };
+        }
+        Levels(mapper.Map<ForkHolderDto>(new ForkHolder { Root = chain }).Root, n => n.Left).ShouldBe(5);
+
+        var shared = new Fork();
+        for (int i = 1; i < 15; i++)
+        {
+            shared = new Fork { Left = shared, Right = shared };
+        }
+        Count(mapper.Map<ForkHolderDto>(new ForkHolder { Root = shared }).Root).ShouldBe(31);
+    }
+
+    public class Bag
+    {
+        public List<object> Items { get; set; }
+    }
+
+    public class BagDto
+    {
+        public int Count { get; set; }
+    }
+
+    // only the parameters of the user lambda can get the context, not those of a lambda inside it
+    [Fact]
+    public void A_MapFrom_expression_with_typed_parameters_keeps_the_elision()
+    {
+        var configuration = Configure(cfg => cfg.CreateMap<Bag, BagDto>().MaxDepth(1)
+            .ForMember(d => d.Count, o => o.MapFrom(s => s.Items.Count(item => item != null))));
+        ShouldHaveNoCounter<Bag, BagDto>(configuration);
+        configuration.CreateMapper().Map<BagDto>(new Bag { Items = [1, null] }).Count.ShouldBe(1);
+    }
 }

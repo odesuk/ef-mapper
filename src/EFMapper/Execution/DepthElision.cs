@@ -32,22 +32,22 @@ internal static class DepthElision
     static bool MapReceivesContext(TypeMap typeMap) =>
         // a runtime feature runs when its map is sealed, after this scan, and can add an action that takes the context
         typeMap.HasRuntimeFeatures ||
-        UsesContext(typeMap.CustomCtorFunction?.Body) ||
-        typeMap.BeforeMapActions.Any(action => UsesContext(action.Body)) ||
-        typeMap.AfterMapActions.Any(action => UsesContext(action.Body)) ||
-        typeMap.IncludedMembers.Any(member => UsesContext(member.Body)) ||
+        ReceivesContext(typeMap.CustomCtorFunction) ||
+        typeMap.BeforeMapActions.Any(ReceivesContext) ||
+        typeMap.AfterMapActions.Any(ReceivesContext) ||
+        typeMap.IncludedMembers.Any(ReceivesContext) ||
         ConverterReceivesContext(typeMap.TypeConverter) ||
         typeMap.PropertyMaps.Any(MemberReceivesContext) ||
         typeMap.PathMaps.Any(MemberReceivesContext) ||
         typeMap.ConstructorMap?.CtorParams.Any(MemberReceivesContext) is true;
 
     static bool MemberReceivesContext(MemberMap memberMap) =>
-        UsesContext(memberMap.PreCondition?.Body) || UsesContext(memberMap.Condition?.Body) || ResolverReceivesContext(memberMap.Resolver);
+        ReceivesContext(memberMap.PreCondition) || ReceivesContext(memberMap.Condition) || ResolverReceivesContext(memberMap.Resolver);
 
     static bool ConverterReceivesContext(TypeConverter converter) => converter switch
     {
         null => false,
-        LambdaTypeConverter { Lambda: var lambda } when IsBuiltIn(converter) => UsesContext(lambda.Body),
+        LambdaTypeConverter { Lambda: var lambda } when IsBuiltIn(converter) => ReceivesContext(lambda),
         _ => true
     };
 
@@ -55,14 +55,17 @@ internal static class DepthElision
     {
         null => false,
         _ when !IsBuiltIn(resolver) => true,
-        LambdaValueResolver { Lambda: var lambda } => UsesContext(lambda.Body),
+        LambdaValueResolver { Lambda: var lambda } => ReceivesContext(lambda),
         MemberMap or MemberPathResolver => false,
         _ => true // class resolvers and value converters take the context
     };
 
-    static bool UsesContext(Expression expression)
+    // A user lambda can declare the parameter that gets the context as a base type or an interface of it.
+    static bool ReceivesContext(LambdaExpression lambda) => lambda != null && UsesContext(lambda.Body, lambda.Parameters);
+
+    static bool UsesContext(Expression expression, IReadOnlyCollection<ParameterExpression> userParameters = null)
     {
-        var finder = new ContextFinder();
+        var finder = new ContextFinder(userParameters);
         finder.Visit(expression);
         return finder.Found;
     }
@@ -107,7 +110,8 @@ internal static class DepthElision
             call.Object == ContextParameter && call.Arguments[0] is ConstantExpression { Value: var value } && value == typeMap;
     }
 
-    class ContextFinder : ExpressionVisitor
+    // A plan has its own parameters and variables of type object, so there only the exact type is the context.
+    class ContextFinder(IReadOnlyCollection<ParameterExpression> userParameters) : ExpressionVisitor
     {
         readonly HashSet<LambdaExpression> _visited = [];
 
@@ -115,7 +119,8 @@ internal static class DepthElision
 
         protected override Expression VisitParameter(ParameterExpression node)
         {
-            Found |= node.Type == typeof(ResolutionContext);
+            Found |= node.Type == typeof(ResolutionContext) ||
+                userParameters?.Contains(node) is true && node.Type.IsAssignableFrom(typeof(ResolutionContext));
             return node;
         }
 
