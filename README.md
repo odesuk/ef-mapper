@@ -82,7 +82,7 @@ expressions) keep their names and signatures.
 
 ## Upgrading from 1.x
 
-Version 2.0 is faster and keeps the public API of 1.0.1. Some behavior can differ. Read the
+Version 2.0 makes many maps faster and keeps the public API of 1.0.1. Some behavior can differ. Read the
 [2.0 Upgrade Guide](https://github.com/odesuk/ef-mapper/blob/main/docs/source/2.0-Upgrade-Guide.md)
 before you change the version.
 
