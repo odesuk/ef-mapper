@@ -218,7 +218,7 @@ public sealed class ProfileMap
     public TypeMap CreateClosedGenericTypeMap(TypeMapConfiguration openMapConfig, TypePair closedTypes, IGlobalConfiguration configuration)
     {
         TypeMap closedMap;
-        lock (configuration)
+        lock (((MapperConfiguration)configuration).RuntimeMapsLock)
         {
             closedMap = new(closedTypes.SourceType, closedTypes.DestinationType, this, openMapConfig);
         }

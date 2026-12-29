@@ -217,6 +217,8 @@ configuration.CompileMappings();
 
 For a few hundred mappings, this may take a couple of seconds. If it's a lot more than that, you probably have some really big execution plans.
 
+`CompileMappings` uses several threads. Configuration callbacks and custom object mappers must not call a mapper that uses the same configuration, because this can block.
+
 ### Long compilation times
 
 Compilation times increase with the size of the execution plan and that depends on the number of properties and their complexity. Ideally, you would fix your model so you have many small DTOs, each for a particular use case. But you can also decrease the size of the execution plan without changing your classes.

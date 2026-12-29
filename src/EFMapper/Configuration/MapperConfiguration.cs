@@ -41,6 +41,8 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     private readonly Dictionary<TypePair, TypeMap> _configuredMaps;
     private readonly Dictionary<TypePair, TypeMap> _resolvedMaps;
     private readonly LockingConcurrentDictionary<TypePair, TypeMap> _runtimeMaps;
+    // not visible outside the library, so that code that locks the configuration cannot block it
+    internal readonly Lock RuntimeMapsLock = new();
     private LazyValue<ProjectionBuilder> _projectionBuilder;
     private readonly LockingConcurrentDictionary<MapRequest, Delegate> _executionPlans;
     internal readonly PlanCache PlanCache = new();
@@ -167,9 +169,22 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     public IMapper CreateMapper(Func<Type, object> serviceCtor) => new Mapper(this, serviceCtor);
     public void CompileMappings()
     {
-        foreach (var request in _resolvedMaps.Keys.Where(t => !t.ContainsGenericParameters).Select(types => new MapRequest(types)).ToArray())
+        var maps = _resolvedMaps.Where(m => !m.Key.ContainsGenericParameters).ToArray();
+        // only sealed maps compile in parallel, the other pairs still have to build their plans and can call custom mappers
+        Parallel.ForEach(maps.Where(m => m.Value != null), map =>
         {
-            GetExecutionPlan(request);
+            try
+            {
+                GetExecutionPlan(new(map.Key));
+            }
+            catch
+            {
+                // the loop below throws the same exception again, in the order of the maps
+            }
+        });
+        foreach (var map in maps)
+        {
+            GetExecutionPlan(new(map.Key));
         }
     }
     public LambdaExpression BuildExecutionPlan(Type sourceType, Type destinationType) => this.Internal().BuildExecutionPlan(new(new(sourceType, destinationType)));
@@ -300,11 +315,12 @@ public sealed class MapperConfiguration : IGlobalConfiguration
         }
         else
         {
-            typeMap = _runtimeMaps.GetOrAdd(typePair);
-            // if it's a dynamically created type map, we need to seal it outside GetTypeMap to handle recursion
-            if (typeMap != null && typeMap.MapExpression == null)
+            // one lock for all maps: to create or seal a map can create and seal others, and two threads can start at different maps of a cycle
+            lock (RuntimeMapsLock)
             {
-                lock (typeMap)
+                typeMap = _runtimeMaps.GetOrAdd(typePair);
+                // if it's a dynamically created type map, we need to seal it outside GetTypeMap to handle recursion
+                if (typeMap != null && typeMap.MapExpression == null)
                 {
                     typeMap.Seal(this);
                 }
