@@ -67,6 +67,7 @@ New to EFMapper? Check out the :doc:`Getting-started` page first.
    :caption: Upgrading
    
    API-Changes
+   2.0-Upgrade-Guide
    13.0-Upgrade-Guide
    12.0-Upgrade-Guide
    11.0-Upgrade-Guide
