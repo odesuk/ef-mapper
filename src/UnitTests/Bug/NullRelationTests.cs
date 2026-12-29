@@ -185,6 +185,46 @@ public class NullRelationTests
         MapFrom(from).Value.ShouldBe("caught");
     }
 
+    public class Counter
+    {
+        public string Text = "a";
+        public int Count { get; set; }
+    }
+
+    public delegate string Append(ref string text);
+
+    public class Holder
+    {
+        public Counter Counter { get; set; }
+        public Append Append = (ref string text) => text += "r";
+    }
+
+    [Fact]
+    public void A_ref_argument_of_a_delegate_is_written_back()
+    {
+        var mapper = new MapperConfiguration(c => c.CreateMap<Holder, Result<string>>()
+            .ForMember(d => d.V, o => o.MapFrom(s => s.Append(ref s.Counter.Text) + s.Counter.Text))).CreateMapper();
+        mapper.Map<Result<string>>(new Holder { Counter = new() }).V.ShouldBe("arar");
+        mapper.Map<Result<string>>(new Holder()).V.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(ExpressionType.Assign, 5)]
+    [InlineData(ExpressionType.AddAssign, 7)]
+    [InlineData(ExpressionType.PreIncrementAssign, 3)]
+    [InlineData(ExpressionType.PostIncrementAssign, 2)]
+    public void A_handmade_assignment_keeps_its_target(ExpressionType type, int expected)
+    {
+        var holder = Expression.Parameter(typeof(Holder));
+        var count = Expression.Property(Expression.Property(holder, nameof(Holder.Counter)), nameof(Counter.Count));
+        Expression body = type is ExpressionType.Assign or ExpressionType.AddAssign ?
+            Expression.MakeBinary(type, count, Expression.Constant(5)) : Expression.MakeUnary(type, count, null);
+        var from = Expression.Lambda<Func<Holder, int>>(body, holder);
+        var mapper = new MapperConfiguration(c => c.CreateMap<Holder, Result<int>>().ForMember(d => d.V, o => o.MapFrom(from))).CreateMapper();
+        mapper.Map<Result<int>>(new Holder { Counter = new() { Count = 2 } }).V.ShouldBe(expected);
+        mapper.Map<Result<int>>(new Holder()).V.ShouldBe(0);
+    }
+
     [Fact]
     public void A_getter_of_a_member_access_runs_once()
     {

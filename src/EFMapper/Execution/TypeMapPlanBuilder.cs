@@ -503,27 +503,27 @@ public class ExpressionResolver(LambdaExpression lambda) : LambdaValueResolver(l
             return result == body ? body : Label(end, result);
         }
 
-        public override Expression Visit(Expression node) => CannotHoldAJump(node) ? node : base.Visit(node);
+        public override Expression Visit(Expression node) => IsSafe(node) ? base.Visit(node) : node;
 
-        // the compiler cannot save the stack around a jump below these, so such a subtree stays as it is
-        static bool CannotHoldAJump(Expression node) => node switch
+        // Only what needs no address of an operand and can hold a jump, any other subtree stays as it is.
+        // That includes a lambda and a handmade try block, which have their own null handling.
+        static bool IsSafe(Expression node) => node switch
         {
-            MemberExpression member => IsStruct(member.Expression),
-            MethodCallExpression call => IsStruct(call.Object) || HasByRef(call.Method),
-            IndexExpression index => IsStruct(index.Object),
-            BinaryExpression binary => HasByRef(binary.Method),
-            UnaryExpression unary => HasByRef(unary.Method),
-            NewExpression creation => HasByRef(creation.Constructor),
+            MemberExpression member => !IsStruct(member.Expression),
+            MethodCallExpression call => !IsStruct(call.Object) && !HasByRef(call.Method),
+            BinaryExpression binary => !IsAssignment(binary) && !HasByRef(binary.Method),
+            UnaryExpression unary => !IsAssignment(unary) && !HasByRef(unary.Method),
+            NewExpression creation => !HasByRef(creation.Constructor),
+            ConditionalExpression or TypeBinaryExpression or NewArrayExpression or MemberInitExpression or ListInitExpression => true,
             _ => false
         };
+
+        static bool IsAssignment(Expression node) =>
+            node.NodeType is ExpressionType.Assign or (>= ExpressionType.AddAssign and <= ExpressionType.PostDecrementAssign);
 
         static bool IsStruct(Expression instance) => instance is { Type.IsValueType: true } && Type.GetTypeCode(instance.Type) == TypeCode.Object;
 
         static bool HasByRef(MethodBase method) => method != null && Array.Exists(method.GetParameters(), p => p.ParameterType.IsByRef);
-
-        // a delegate or a nested query has its own null handling, and so does a try block of a handmade expression
-        protected override Expression VisitLambda<T>(Expression<T> node) => node;
-        protected override Expression VisitTry(TryExpression node) => node;
 
         protected override Expression VisitMember(MemberExpression node) =>
             IsChecked(node.Expression) ? WithReceiver(node.Expression, receiver => node.Update(receiver)) : base.VisitMember(node);
