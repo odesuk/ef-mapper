@@ -6,6 +6,8 @@ using static ReflectionHelper;
 public sealed class CollectionMapper : IObjectMapper
 {
     static readonly MethodInfo IListAdd = typeof(IList).GetMethod(nameof(IList.Add));
+    static readonly MethodInfo EnsureCapacityMethod = typeof(CollectionMapper).GetStaticMethod(nameof(EnsureCapacity));
+    static readonly MethodInfo TryCopyMethod = typeof(CollectionMapper).GetStaticMethod(nameof(TryCopy));
     public TypePair? GetAssociatedTypes(TypePair context) => new(GetElementType(context.SourceType), GetElementType(context.DestinationType));
     public bool IsMatch(TypePair context) => context.IsCollection();
     public Expression MapExpression(IGlobalConfiguration configuration, ProfileMap profileMap, MemberMap memberMap, Expression sourceExpression, Expression destExpression)
@@ -62,6 +64,12 @@ public sealed class CollectionMapper : IObjectMapper
             var addCall = Call(destination, addMethod, statements);
             statements.Clear();
             var addItems = ForEach(variables, statements, itemParam, sourceExpression, addCall);
+            if (CanUseList())
+            {
+                addItems = itemExpr == itemParam && sourceElementType == destinationElementType ?
+                    IfThen(Not(Call(TryCopyMethod.MakeGenericMethod(sourceElementType), destination, sourceExpression)), addItems) :
+                    Block(Call(EnsureCapacityMethod.MakeGenericMethod(sourceElementType, destinationElementType), destination, sourceExpression), addItems);
+            }
             var overMaxDepth = OverMaxDepth(memberMap?.TypeMap);
             if (overMaxDepth != null)
             {
@@ -83,6 +91,11 @@ public sealed class CollectionMapper : IObjectMapper
             statements.Add(addItems);
             statements.Add(destination);
             return Block(variables, statements);
+            // The helpers read the source once more, so it must be a variable.
+            bool CanUseList() => sourceExpression is ParameterExpression or UnaryExpression { NodeType: ExpressionType.Convert, Method: null, Operand: ParameterExpression } &&
+                !sourceType.IsValueType && typeof(IEnumerable<>).MakeGenericType(sourceElementType).IsAssignableFrom(sourceType) &&
+                typeof(ICollection<>).MakeGenericType(destinationElementType).IsAssignableFrom(destination.Type) &&
+                destination.Type.IsAssignableFrom(typeof(List<>).MakeGenericType(destinationElementType));
             void GetDestinationType()
             {
                 var immutableCollection = !mustUseDestination && destinationType.IsValueType;
@@ -139,6 +152,26 @@ public sealed class CollectionMapper : IObjectMapper
                 return elementTypeMap == null ? null : ExpressionBuilder.CheckContext(elementTypeMap);
             }
         }
+    }
+    // Recursion reserves a list at each level before the stack check stops it, so one reserve stays small. A larger list grows as usual.
+    const int MaxReserve = 1024;
+    // Only the exact types, a subclass can have its own GetEnumerator or Add.
+    static void EnsureCapacity<TSource, TDestination>(ICollection<TDestination> destination, IEnumerable<TSource> source)
+    {
+        if (destination.GetType() == typeof(List<TDestination>))
+        {
+            var count = source is TSource[] array ? array.Length : source.GetType() == typeof(List<TSource>) ? ((List<TSource>)source).Count : 0;
+            ((List<TDestination>)destination).EnsureCapacity(Math.Min(count, MaxReserve));
+        }
+    }
+    static bool TryCopy<T>(ICollection<T> destination, IEnumerable<T> source)
+    {
+        var copy = destination.GetType() == typeof(List<T>) && (source.GetType() == typeof(List<T>) || source.GetType() == typeof(T[]));
+        if (copy)
+        {
+            ((List<T>)destination).AddRange(source);
+        }
+        return copy;
     }
     private static Expression CreateNameValueCollection(Expression sourceExpression) =>
         New(typeof(NameValueCollection).GetConstructor([typeof(NameValueCollection)]), sourceExpression);
