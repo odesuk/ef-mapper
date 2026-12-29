@@ -1,3 +1,4 @@
+using System.Dynamic;
 using System.Runtime.CompilerServices;
 using Microsoft.CSharp.RuntimeBinder;
 using Binder = Microsoft.CSharp.RuntimeBinder.Binder;
@@ -27,6 +28,11 @@ public sealed class ToDynamicMapper : IObjectMapper
     }
     private static void SetDynamically(string memberName, object target, object value)
     {
+        if (target is ExpandoObject expando)
+        {
+            ((IDictionary<string, object>)expando)[memberName] = value;
+            return;
+        }
         var binder = Binder.SetMember(CSharpBinderFlags.None, memberName, null,
             [
                 CSharpArgumentInfo.Create(CSharpArgumentInfoFlags.None, null),

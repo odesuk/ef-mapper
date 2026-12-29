@@ -1,3 +1,4 @@
+using System.Dynamic;
 using System.Runtime.CompilerServices;
 using Microsoft.CSharp.RuntimeBinder;
 using Binder = Microsoft.CSharp.RuntimeBinder.Binder;
@@ -9,16 +10,27 @@ public sealed class FromDynamicMapper : IObjectMapper
     {
         destination ??= ObjectFactory.CreateInstance(destinationType);
         var destinationTypeDetails = profileMap.CreateTypeDetails(destinationType);
+        var expando = source as ExpandoObject;
         foreach (var member in destinationTypeDetails.WriteAccessors)
         {
             object sourceMemberValue;
-            try
+            if (expando != null)
             {
-                sourceMemberValue = GetDynamically(member.Name, source);
+                if (!((IDictionary<string, object>)expando).TryGetValue(member.Name, out sourceMemberValue))
+                {
+                    continue;
+                }
             }
-            catch (RuntimeBinderException)
+            else
             {
-                continue;
+                try
+                {
+                    sourceMemberValue = GetDynamically(member.Name, source);
+                }
+                catch (RuntimeBinderException)
+                {
+                    continue;
+                }
             }
             var destinationMemberValue = context.MapMember(member, sourceMemberValue, destination);
             member.SetMemberValue(destination, destinationMemberValue);
