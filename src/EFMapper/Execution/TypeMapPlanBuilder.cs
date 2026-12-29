@@ -499,11 +499,27 @@ public class ExpressionResolver(LambdaExpression lambda) : LambdaValueResolver(l
         public static Expression Check(Expression body, Expression defaultValue)
         {
             var end = Label(body.Type);
-            var result = new NullReceiverVisitor(end, defaultValue).Visit(body);
-            return result == body ? body : Label(end, result);
+            var visitor = new NullReceiverVisitor(end, defaultValue);
+            var result = visitor.Visit(body);
+            return result == body || visitor._tooDeep ? body : Label(end, result);
         }
 
-        public override Expression Visit(Expression node) => IsSafe(node) ? base.Visit(node) : node;
+        // a jump makes the compiler use more stack for each level, so a very deep expression stays as it is
+        const int MaxLevels = 200;
+        int _level;
+        bool _tooDeep;
+
+        public override Expression Visit(Expression node)
+        {
+            if (_tooDeep || !IsSafe(node))
+            {
+                return node;
+            }
+            _tooDeep = ++_level > MaxLevels;
+            var result = base.Visit(node);
+            _level--;
+            return result;
+        }
 
         // Only what needs no address of an operand and can hold a jump, any other subtree stays as it is.
         // That includes a lambda and a handmade try block, which have their own null handling.

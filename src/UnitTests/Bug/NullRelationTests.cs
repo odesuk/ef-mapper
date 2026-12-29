@@ -276,6 +276,30 @@ public class NullRelationTests
     }
 
     [Theory]
+    [InlineData(100, 0)]
+    [InlineData(5000, 1)]
+    public void A_very_deep_expression_maps_as_before(int levels, int expectedExceptions)
+    {
+        var order = Expression.Parameter(typeof(Order));
+        Expression sum = Expression.Property(Expression.Property(order, nameof(Order.Customer)), nameof(Customer.Age));
+        for (int i = 0; i < levels; i++)
+        {
+            sum = Expression.Add(sum, Expression.Constant(1));
+        }
+        var from = Expression.Lambda<Func<Order, int>>(sum, order);
+        (int, int) filled = default, empty = default;
+        var thread = new Thread(() =>
+        {
+            filled = MapFrom(from, new Order { Customer = new() { Age = 5 } });
+            empty = MapFrom(from);
+        }, 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        filled.ShouldBe((levels + 5, 0));
+        empty.ShouldBe((0, expectedExceptions));
+    }
+
+    [Theory]
     [InlineData(ExpressionType.Assign, 5)]
     [InlineData(ExpressionType.AddAssign, 7)]
     [InlineData(ExpressionType.PreIncrementAssign, 3)]
