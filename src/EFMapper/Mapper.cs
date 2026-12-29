@@ -131,13 +131,7 @@ public interface IMapper : IMapperBase
 public interface IRuntimeMapper : IMapperBase
 {
 }
-internal interface IInternalRuntimeMapper : IRuntimeMapper
-{
-    TDestination Map<TSource, TDestination>(TSource source, TDestination destination, ResolutionContext context, Type sourceType = null, Type destinationType = null, MemberMap memberMap = null);
-    ResolutionContext DefaultContext { get; }
-    Factory ServiceCtor { get; }
-}
-public sealed class Mapper : IMapper, IInternalRuntimeMapper
+public sealed class Mapper : IMapper, IRuntimeMapper
 {
     private readonly IGlobalConfiguration _configuration;
     private readonly Factory _serviceCtor;
@@ -151,8 +145,8 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         _serviceCtor = serviceCtor;
         _defaultContext = new(this);
     }
-    ResolutionContext IInternalRuntimeMapper.DefaultContext => _defaultContext;
-    Factory IInternalRuntimeMapper.ServiceCtor => _serviceCtor;
+    internal ResolutionContext DefaultContext => _defaultContext;
+    internal Factory ServiceCtor => _serviceCtor;
     public IConfigurationProvider ConfigurationProvider => _configuration;
     public TDestination Map<TDestination>(object source) => Map(source, default(TDestination));
     public TDestination Map<TDestination>(object source, Action<IMappingOperationOptions<object, TDestination>> opts) => Map(source, default, opts);
@@ -176,9 +170,6 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         => source.ProjectTo<TDestination>(ConfigurationProvider, parameters, membersToExpand);
     public IQueryable ProjectTo(IQueryable source, Type destinationType, IDictionary<string, object> parameters, params string[] membersToExpand)
         => source.ProjectTo(destinationType, ConfigurationProvider, parameters, membersToExpand);
-    TDestination IInternalRuntimeMapper.Map<TSource, TDestination>(TSource source, TDestination destination,
-        ResolutionContext context, Type sourceType, Type destinationType, MemberMap memberMap) =>
-        MapCore(source, destination, context, sourceType, destinationType, memberMap);
     private TDestination MapWithOptions<TSource, TDestination>(TSource source, TDestination destination, Action<IMappingOperationOptions<TSource, TDestination>> opts,
         Type sourceType = null, Type destinationType = null)
     {
@@ -189,7 +180,7 @@ public sealed class Mapper : IMapper, IInternalRuntimeMapper
         typedOptions.AfterMapAction?.Invoke(source, destination);
         return destination;
     }
-    private TDestination MapCore<TSource, TDestination>(
+    internal TDestination MapCore<TSource, TDestination>(
         TSource source, TDestination destination, ResolutionContext context, Type sourceType = null, Type destinationType = null, MemberMap memberMap = null)
     {
         // Runtime map calls can recurse as deep as the source graph (dictionary/dynamic sources,
