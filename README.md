@@ -80,6 +80,12 @@ overflowing the stack.
 The public types (`IMapper`, `MapperConfiguration`, `Profile`, `ProjectTo`, the configuration
 expressions) keep their names and signatures.
 
+## Upgrading from 1.x
+
+Version 2.0 is faster and keeps the public API of 1.0.1. Some behavior can differ. Read the
+[2.0 Upgrade Guide](https://github.com/odesuk/ef-mapper/blob/main/docs/source/2.0-Upgrade-Guide.md)
+before you change the version.
+
 ## Compatibility
 
 - Target framework: `net10.0` (usable from .NET 10 and later; tested on .NET 10 and .NET 11).
