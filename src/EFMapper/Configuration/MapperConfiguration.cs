@@ -41,7 +41,8 @@ public sealed class MapperConfiguration : IGlobalConfiguration
     private readonly Dictionary<TypePair, TypeMap> _configuredMaps;
     private readonly Dictionary<TypePair, TypeMap> _resolvedMaps;
     private readonly LockingConcurrentDictionary<TypePair, TypeMap> _runtimeMaps;
-    private readonly Lock _runtimeMapsLock = new();
+    // not visible outside the library, so that code that locks the configuration cannot block it
+    internal readonly Lock RuntimeMapsLock = new();
     private LazyValue<ProjectionBuilder> _projectionBuilder;
     private readonly LockingConcurrentDictionary<MapRequest, Delegate> _executionPlans;
     internal readonly PlanCache PlanCache = new();
@@ -315,7 +316,7 @@ public sealed class MapperConfiguration : IGlobalConfiguration
         else
         {
             // one lock for all maps: to create or seal a map can create and seal others, and two threads can start at different maps of a cycle
-            lock (_runtimeMapsLock)
+            lock (RuntimeMapsLock)
             {
                 typeMap = _runtimeMaps.GetOrAdd(typePair);
                 // if it's a dynamically created type map, we need to seal it outside GetTypeMap to handle recursion

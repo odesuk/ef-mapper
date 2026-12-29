@@ -245,7 +245,7 @@ public sealed class ProjectionBuilder : IProjectionBuilder
             var properties = letMapInfos.Select(m => m.Property).Concat(GePropertiesVisitor.Retrieve(projection, instanceParameter));
             var letType = ProxyGenerator.GetSimilarType(typeof(object), properties);
             TypeMap letTypeMap;
-            lock(Configuration)
+            lock (((MapperConfiguration)Configuration).RuntimeMapsLock)
             {
                 letTypeMap = new(request.SourceType, letType, typeMap.Profile, null);
             }

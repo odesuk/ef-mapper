@@ -110,6 +110,39 @@ public class RuntimeMapLockTests
         }
     }
 
+    [Fact]
+    public void A_lock_on_the_configuration_does_not_block_new_runtime_maps()
+    {
+        for (int round = 0; round < 3; round++)
+        {
+            var configuration = new MapperConfiguration(c =>
+            {
+                c.CreateMap(typeof(A<>), typeof(ADto<>));
+                c.CreateMap(typeof(B<>), typeof(BDto<>));
+            });
+            var mapper = configuration.CreateMapper();
+            using var held = new ManualResetEventSlim();
+            Action Other(Action map) => () =>
+            {
+                held.Wait(Timeout);
+                map();
+            };
+            RunTogether(
+                () =>
+                {
+                    lock (configuration)
+                    {
+                        held.Set();
+                        // lets the others reach the maps first, so that a shared lock deadlocks
+                        Thread.Sleep(500);
+                        mapper.Map<ADto<int>>(new A<int>()).ShouldNotBeNull();
+                    }
+                },
+                Other(() => mapper.Map<ADto<string>>(new A<string>()).ShouldNotBeNull()),
+                Other(() => mapper.Map<ADto<int>>(new A<int>()).ShouldNotBeNull()));
+        }
+    }
+
     static MapperConfiguration ListConfiguration() => new(c =>
     {
         c.CreateMap<Item, ItemDto>();
