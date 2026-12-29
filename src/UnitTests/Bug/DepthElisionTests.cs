@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using System.Reflection;
+using EFMapper.Configuration;
 using EFMapper.Features;
 using EFMapper.Internal;
 using EFMapper.Internal.Mappers;
@@ -603,6 +605,16 @@ public class DepthElisionTests
             cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
         }));
 
+    // the redirect has no type map of its own and every configured map has a plan
+    [Fact]
+    public void An_open_generic_redirect_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.CreateMap<Letter, PlainDto>();
+            cfg.CreateMap(typeof(Letter), typeof(EnvelopeDto<>)).As(typeof(PlainDto));
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
     [Fact]
     public void Closed_generic_sealed_during_Configure() =>
         ShouldHaveCounter<Envelope<int>, EnvelopeDto<int>>(Configure(cfg =>
@@ -825,11 +837,17 @@ public class DepthElisionTests
         Levels(mapper.Map<ForkHolderDto>(new ForkHolder { Root = chain }).Root, n => n.Left).ShouldBe(5);
     }
 
+    static void Take(object context)
+    {
+    }
+
+    static readonly Expression<Action<Plain, PlainDto, ResolutionContext>> TakingAction = (source, destination, context) => Take(context);
+
     [Fact]
     public void A_map_with_a_runtime_feature_keeps_all_counters() =>
         ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
         {
-            cfg.CreateMap<Plain, PlainDto>().SetFeature(new SealFeature());
+            cfg.CreateMap<Plain, PlainDto>().SetFeature(new SealFeature(TakingAction));
             cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
         }));
 
@@ -915,5 +933,521 @@ public class DepthElisionTests
             .ForMember(d => d.Count, o => o.MapFrom(s => s.Items.Count(item => item != null))));
         ShouldHaveNoCounter<Bag, BagDto>(configuration);
         configuration.CreateMapper().Map<BagDto>(new Bag { Items = [1, null] }).Count.ShouldBe(1);
+    }
+
+    // routes on which user code receives the context although no declared parameter shows it
+
+    public class BaseSource
+    {
+        public string Text { get; set; }
+        public Inner In { get; set; }
+    }
+
+    public class BaseDestination
+    {
+        public string Text { get; set; }
+        public Inner In { get; set; }
+    }
+
+    public class SubSource : BaseSource
+    {
+    }
+
+    public class SubDestination : BaseDestination
+    {
+    }
+
+    public class Holder
+    {
+        public int Value { get; set; }
+    }
+
+    public class HolderDto
+    {
+        public int Value { get; set; }
+    }
+
+    public class Any
+    {
+        object _value;
+
+        public object Value
+        {
+            get => _value;
+            set
+            {
+                _value = value;
+                if (value is IRuntimeMapper mapper)
+                {
+                    RouteMapper = mapper.ShouldBeOfType<ResolutionContext>().Mapper;
+                }
+            }
+        }
+    }
+
+    // only the tests of this class use it, and they do not run in parallel with each other
+    static IRuntimeMapper RouteMapper;
+
+    static T Keep<T>(ResolutionContext context, T value)
+    {
+        RouteMapper = context.Mapper;
+        return value;
+    }
+
+    static void KeepObject(object context) => RouteMapper = ((ResolutionContext)context).Mapper;
+
+    public class Taker
+    {
+        public static implicit operator Taker(ResolutionContext context)
+        {
+            RouteMapper = context.Mapper;
+            return new();
+        }
+
+        public static int Value(Taker taker, int value) => value;
+        public static bool Yes(Taker taker) => true;
+    }
+
+    class ConfigureFeature(Action<TypeMap> configure) : IMappingFeature
+    {
+        public void Configure(TypeMap typeMap) => configure(typeMap);
+        public IMappingFeature Reverse() => null;
+    }
+
+    class HiddenNode(Expression inner) : Expression
+    {
+        public override ExpressionType NodeType => ExpressionType.Extension;
+        public override Type Type => inner.Type;
+        public override bool CanReduce => true;
+        public override Expression Reduce() => inner;
+        protected override Expression Accept(ExpressionVisitor visitor) => this;
+    }
+
+    static Expression KeepCall(Expression value) => Expression.Call(typeof(DepthElisionTests), nameof(Keep), [value.Type],
+        EFMapper.Execution.ExpressionBuilder.ContextParameter, value);
+
+    static void OnHolderMember(IMapperConfigurationExpression cfg, Action<PropertyMap> action) =>
+        cfg.Internal().ForAllPropertyMaps(p => p.TypeMap.SourceType == typeof(Holder), (p, _) => action(p));
+
+    static void OnTypeMap(IMapperConfigurationExpression cfg, Type source, Action<TypeMap> action) => cfg.Internal().ForAllMaps((typeMap, _) =>
+    {
+        if (typeMap.SourceType == source)
+        {
+            action(typeMap);
+        }
+    });
+
+    static ValueTransformerConfiguration KeepingTransformer()
+    {
+        var value = Expression.Parameter(typeof(int));
+        return new(typeof(int), Expression.Lambda<Func<int, int>>(KeepCall(value), value));
+    }
+
+    static void MapDerived(IMapper mapper) => mapper.Map<SubSource, SubDestination>(new SubSource { Text = "x" }, _ => { });
+
+    static void MapBase(IMapper mapper) =>
+        mapper.Map<BaseSource, BaseDestination>(new BaseSource { Text = "x", In = new Inner() }, _ => { });
+
+    static void MapHolder(IMapper mapper) => mapper.Map<Holder, HolderDto>(new Holder { Value = 1 }, _ => { });
+
+    static Action<IMapper> Route(string route, IMapperConfigurationExpression cfg)
+    {
+        switch (route)
+        {
+            case "replaced CreateMap with Include":
+                cfg.CreateMap<BaseSource, BaseDestination>().Include<SubSource, SubDestination>()
+                    .AfterMap((source, destination, context) => RouteMapper = context.Mapper);
+                cfg.CreateMap<SubSource, SubDestination>();
+                cfg.CreateMap<BaseSource, BaseDestination>();
+                return MapDerived;
+            case "replaced ReverseMap":
+                cfg.CreateMap<BaseDestination, BaseSource>().ReverseMap().Include<SubSource, SubDestination>()
+                    .BeforeMap((source, destination, context) => RouteMapper = context.Mapper);
+                cfg.CreateMap<BaseSource, BaseDestination>();
+                cfg.CreateMap<SubSource, SubDestination>();
+                return MapDerived;
+            case "AddInheritedMap":
+                TypeMap replaced = null;
+                cfg.CreateMap<BaseSource, BaseDestination>().AfterMap((source, destination, context) => RouteMapper = context.Mapper)
+                    .SetFeature(new ConfigureFeature(typeMap => replaced = typeMap));
+                cfg.CreateMap<SubSource, SubDestination>().SetFeature(new ConfigureFeature(typeMap => typeMap.AddInheritedMap(replaced)));
+                cfg.CreateMap<BaseSource, BaseDestination>();
+                return MapDerived;
+            case "AddMemberMap":
+                TypeMap included = null;
+                cfg.CreateMap<Inner, BaseDestination>(MemberList.None);
+                cfg.CreateMap<BaseSource, BaseDestination>();
+                OnTypeMap(cfg, typeof(Inner), typeMap => included = typeMap);
+                OnTypeMap(cfg, typeof(BaseSource), typeMap =>
+                {
+                    var source = Expression.Parameter(typeof(BaseSource));
+                    typeMap.AddMemberMap(new IncludedMember(included,
+                        Expression.Lambda(KeepCall(Expression.Property(source, "In")), source)));
+                });
+                return MapBase;
+            case "ForPath destination":
+                cfg.CreateMap<BaseSource, BaseDestination>().ForMember(d => d.In, o => o.Ignore()).SetFeature(new ConfigureFeature(typeMap =>
+                {
+                    var destination = Expression.Parameter(typeof(BaseDestination));
+                    var path = Expression.Lambda(Expression.Property(KeepCall(destination), "Text"), destination);
+                    typeMap.FindOrCreatePathMapFor(path, new MemberPath([typeof(BaseDestination).GetProperty("Text")]), typeMap)
+                        .MapFrom((Expression<Func<BaseSource, string>>)(s => s.Text));
+                }));
+                return MapBase;
+            case "custom expression node":
+                var parameter = Expression.Parameter(typeof(BaseSource));
+                cfg.CreateMap<BaseSource, BaseDestination>().ForMember(d => d.Text, o => o.MapFrom(
+                    Expression.Lambda<Func<BaseSource, string>>(new HiddenNode(KeepCall(Expression.Constant("x"))), parameter)));
+                return MapBase;
+            case "unrelated parameter type":
+                cfg.CreateMap<BaseSource, BaseDestination>();
+                OnTypeMap(cfg, typeof(BaseSource), typeMap =>
+                {
+                    var context = Expression.Parameter(typeof(string));
+                    typeMap.AddBeforeMapAction(Expression.Lambda(
+                        Expression.Call(typeof(DepthElisionTests), nameof(KeepObject), null, Expression.Convert(context, typeof(object))),
+                        Expression.Parameter(typeof(BaseSource)), Expression.Parameter(typeof(BaseDestination)), context));
+                });
+                return MapBase;
+            case "context as the mapped source":
+                var outer = Expression.Parameter(typeof(Flat));
+                var mapContext = EFMapper.Execution.ExpressionBuilder.ContextMap(new TypePair(typeof(ResolutionContext), typeof(object)),
+                    EFMapper.Execution.ExpressionBuilder.ContextParameter, Expression.Default(typeof(object)), null);
+                cfg.CreateMap<Flat, Any>().ForMember(d => d.Value, o => o.MapFrom(Expression.Lambda<Func<Flat, object>>(mapContext, outer)));
+                return mapper => mapper.Map<Flat, Any>(new Flat(), _ => { });
+        }
+        var holder = cfg.CreateMap<Holder, HolderDto>();
+        holder.MaxDepth(1);
+        switch (route)
+        {
+            case "FuncResolver with a conversion operator":
+                OnHolderMember(cfg, p => p.SetResolver(new EFMapper.Execution.FuncResolver(
+                    (Expression<Func<Holder, HolderDto, int, Taker, int>>)((s, d, m, t) => Taker.Value(t, s.Value)))));
+                break;
+            case "condition with a conversion operator":
+                OnHolderMember(cfg, p => p.Condition = (Expression<Func<Holder, HolderDto, int, int, Taker, bool>>)((s, d, sm, dm, t) => Taker.Yes(t)));
+                break;
+            case "member transformer":
+                OnHolderMember(cfg, p => p.AddValueTransformation(KeepingTransformer()));
+                break;
+            case "map transformer":
+                holder.ValueTransformers.Add(KeepingTransformer());
+                break;
+            case "profile transformer":
+                cfg.ValueTransformers.Add(KeepingTransformer());
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(route));
+        }
+        return MapHolder;
+    }
+
+    [Theory]
+    [InlineData("replaced CreateMap with Include")]
+    [InlineData("replaced ReverseMap")]
+    [InlineData("AddInheritedMap")]
+    [InlineData("AddMemberMap")]
+    [InlineData("ForPath destination")]
+    [InlineData("custom expression node")]
+    [InlineData("unrelated parameter type")]
+    [InlineData("context as the mapped source")]
+    [InlineData("FuncResolver with a conversion operator")]
+    [InlineData("condition with a conversion operator")]
+    [InlineData("member transformer")]
+    [InlineData("map transformer")]
+    [InlineData("profile transformer")]
+    public void A_context_mapper_taken_on_a_hidden_route_keeps_the_exact_limit(string route)
+    {
+        RouteMapper = null;
+        Action<IMapper> take = null;
+        var mapper = Create(cfg =>
+        {
+            take = Route(route, cfg);
+            // Right is ignored, so that the only recursion is the one that goes through the kept mapper
+            cfg.CreateMap<Fork, ForkDto>().MaxDepth(5).ForMember(d => d.Right, o => o.Ignore()).ForMember(d => d.Left,
+                o => o.MapFrom((source, destination) => source.Left == null ? null : RouteMapper?.Map<ForkDto>(source.Left)));
+        });
+        take(mapper);
+        RouteMapper.ShouldNotBeNull();
+
+        var chain = new Fork();
+        for (int i = 1; i < 100; i++)
+        {
+            chain = new Fork { Left = chain };
+        }
+        Levels(mapper.Map<ForkDto>(chain), n => n.Left).ShouldBe(6);
+    }
+
+    // a value transformer can capture the context in a delegate, which user code calls again later
+
+    public class Leaf
+    {
+        public int X { get; set; }
+    }
+
+    public class SubLeaf : Leaf
+    {
+    }
+
+    public class Tree
+    {
+        public Leaf Child { get; set; }
+    }
+
+    public class TreeDto
+    {
+        public Leaf Child { get; set; }
+    }
+
+    static Func<Leaf> KeptMap;
+    static int Again;
+
+    static Leaf KeepMap(Func<Leaf> map)
+    {
+        KeptMap = map;
+        return map();
+    }
+
+    static int MapAgain()
+    {
+        if (++Again < 100)
+        {
+            KeptMap?.Invoke();
+        }
+        return Again;
+    }
+
+    static void LeafMap<T>(IMapperConfigurationExpression cfg) where T : Leaf =>
+        cfg.CreateMap<T, T>().MaxDepth(5).ForMember(d => d.X, o => o.MapFrom((source, destination) => MapAgain()));
+
+    [Theory]
+    [InlineData("MapAtRuntime member")]
+    [InlineData("child with Include")]
+    [InlineData("profile")]
+    public void A_delegate_that_captures_the_context_keeps_the_exact_limit(string kind)
+    {
+        (KeptMap, Again) = (null, 0);
+        var mapper = Create(cfg =>
+        {
+            if (kind == "profile")
+            {
+                cfg.ValueTransformers.Add<Leaf>(leaf => KeepMap(() => leaf));
+            }
+            cfg.CreateMap<Tree, TreeDto>().MaxDepth(5).ForMember(d => d.Child, o =>
+            {
+                if (kind != "child with Include")
+                {
+                    o.MapAtRuntime();
+                }
+                if (kind != "profile")
+                {
+                    o.AddTransform(leaf => KeepMap(() => leaf));
+                }
+            });
+            if (kind == "child with Include")
+            {
+                LeafMap<SubLeaf>(cfg);
+                cfg.CreateMap<Leaf, Leaf>().MaxDepth(5).Include<SubLeaf, SubLeaf>()
+                    .ForMember(d => d.X, o => o.MapFrom((source, destination) => MapAgain()));
+            }
+            else
+            {
+                LeafMap<Leaf>(cfg);
+            }
+        });
+        mapper.Map<TreeDto>(new Tree { Child = new Leaf() });
+        KeptMap.ShouldNotBeNull();
+        // five levels below the root
+        Again.ShouldBe(5);
+    }
+
+    // what the check of the finished plans itself must see
+
+    [Fact]
+    public void Context_use_inside_an_invoked_lambda_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            var source = Expression.Parameter(typeof(Plain));
+            var invoked = Expression.Invoke(Expression.Lambda<Func<int>>(KeepCall(Expression.Constant(1))));
+            cfg.CreateMap<Plain, PlainDto>().ForMember(d => d.Value, o => o.MapFrom(Expression.Lambda<Func<Plain, int>>(invoked, source)));
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    [Theory]
+    [InlineData("instance call")]
+    [InlineData("public static library method")]
+    [InlineData("non-public static library method")]
+    [InlineData("context as a data argument of a listed method")]
+    public void A_call_that_is_not_listed_keeps_all_counters(string kind) =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.CreateMap<Plain, PlainDto>();
+            OnTypeMap(cfg, typeof(Plain), typeMap =>
+            {
+                var source = Expression.Parameter(typeof(Plain));
+                var context = Expression.Parameter(typeof(ResolutionContext));
+                var destination = Expression.Parameter(typeof(PlainDto));
+                Expression call = kind switch
+                {
+                    "instance call" => Expression.Call(context, typeof(object).GetMethod(nameof(ToString))),
+                    "public static library method" => Expression.Call(
+                        typeof(ReflectionHelper).GetMethod(nameof(ReflectionHelper.MapMember)), context,
+                        Expression.Constant(typeof(Plain).GetProperty("Value"), typeof(MemberInfo)), source, Expression.Constant(null)),
+                    // the method that the library uses to give the context to a mapping action
+                    "non-public static library method" => Expression.Call(
+                        typeof(MappingExpression<Plain, PlainDto>).BaseType.GetMethod("CallMapAction", BindingFlags.NonPublic | BindingFlags.Static)
+                            .MakeGenericMethod(typeof(PlainAction)), source, destination, context),
+                    _ => Expression.Call(
+                        typeof(ToDynamicMapper).GetMethod("Map", BindingFlags.NonPublic | BindingFlags.Static), context,
+                        Expression.Constant(null), Expression.Constant(typeof(object)), context, Expression.Constant(null, typeof(ProfileMap)))
+                };
+                typeMap.AddBeforeMapAction(Expression.Lambda(call, source, destination, context));
+            });
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    // the map that the feature registers has no plan, and only a check after the features can see it
+    class RegisteringFeature : IGlobalFeature, IRuntimeFeature
+    {
+        public void Configure(IGlobalConfiguration configuration) => configuration.Features.Set((IRuntimeFeature)this);
+
+        public void Seal(IGlobalConfiguration configuration)
+        {
+            var typeMap = new TypeMap(typeof(Holder), typeof(HolderDto), configuration.GetAllTypeMaps().First().Profile,
+                new MappingExpression<Holder, HolderDto>(MemberList.None, false));
+            configuration.RegisterTypeMap(typeMap);
+        }
+    }
+
+    [Fact]
+    public void A_map_registered_by_a_configuration_feature_keeps_all_counters() =>
+        ShouldHaveCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+            cfg.SetFeature(new RegisteringFeature());
+        }));
+
+    [Fact]
+    public void A_map_that_keeps_its_counter_uses_the_nested_plan_without_one()
+    {
+        var configuration = Configure(cfg =>
+        {
+            cfg.CreateMap<Branch, BranchDto>().MaxDepth(5);
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        });
+        Calls(configuration, typeof(Branch), typeof(BranchDto)).Count(call => call == "IncrementTypeDepth").ShouldBe(1);
+    }
+
+    public class Branch
+    {
+        public Branch Next { get; set; }
+        public Flat Child { get; set; }
+    }
+
+    public class BranchDto
+    {
+        public BranchDto Next { get; set; }
+        public FlatDto Child { get; set; }
+    }
+
+    // CallMapAction is not on the list, because it gives the context to a mapping action
+    [Fact]
+    public void The_listed_static_methods_are_the_library_methods_that_take_the_context()
+    {
+        var library = typeof(MapperConfiguration).Assembly;
+        var listed = (IEnumerable<MethodInfo>)library.GetType("EFMapper.Execution.DepthElision", true)
+            .GetField("LibraryMethods", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        var existing = library.GetTypes()
+            .SelectMany(type => type.GetMethods(BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            .Where(method => method.Name != "CallMapAction" && method.GetParameters().Any(p =>
+                (p.ParameterType.IsByRef ? p.ParameterType.GetElementType() : p.ParameterType) == typeof(ResolutionContext)));
+        listed.Select(Name).ShouldBe(existing.Select(Name), ignoreOrder: true);
+
+        static string Name(MethodInfo method) => method.DeclaringType.FullName + "." + method.Name;
+    }
+
+    // ordinary configurations, in which an unrelated map keeps the gain
+
+    public class Loose
+    {
+        public object Value { get; set; }
+    }
+
+    public class LooseDto
+    {
+        public object Value { get; set; }
+    }
+
+    [Theory]
+    [InlineData("typed MapFrom and AfterMap")]
+    [InlineData("ForAllMembers condition")]
+    [InlineData("non-generic MapFrom")]
+    [InlineData("non-generic AfterMap")]
+    [InlineData("ForAllMaps AfterMap")]
+    [InlineData("source of type object")]
+    [InlineData("member of type object with a condition")]
+    public void An_ordinary_configuration_keeps_the_elision(string kind) =>
+        ShouldHaveNoCounter<Flat, FlatDto>(Configure(cfg =>
+        {
+            switch (kind)
+            {
+                case "typed MapFrom and AfterMap":
+                    cfg.CreateMap<Plain, PlainDto>().ForMember(d => d.Value, o => o.MapFrom(s => s.Value))
+                        .AfterMap((source, destination) => destination.Value++);
+                    break;
+                case "ForAllMembers condition":
+                    cfg.CreateMap<Plain, PlainDto>().ForAllMembers(o => o.Condition((source, destination, member) => member != null));
+                    break;
+                case "non-generic MapFrom":
+                    cfg.CreateMap(typeof(Plain), typeof(PlainDto)).ForMember("Value", o => o.MapFrom("Value"));
+                    break;
+                case "non-generic AfterMap":
+                    cfg.CreateMap(typeof(Plain), typeof(PlainDto)).AfterMap((source, destination) => source.ToString());
+                    break;
+                case "ForAllMaps AfterMap":
+                    cfg.CreateMap<Plain, PlainDto>();
+                    cfg.Internal().ForAllMaps((_, map) => map.AfterMap((source, destination) => source.ToString()));
+                    break;
+                case "source of type object":
+                    cfg.CreateMap<object, PlainDto>().ForMember(d => d.Value, o => o.MapFrom(s => s.GetHashCode()));
+                    break;
+                case "member of type object with a condition":
+                    cfg.CreateMap<Loose, LooseDto>().ForMember(d => d.Value, o => o.Condition((source, destination, member) => member != null));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+            cfg.CreateMap<Flat, FlatDto>().MaxDepth(1);
+        }));
+
+    // the check reads the plans recursively, and must not need more stack than the build itself
+    [Fact]
+    public void A_very_deep_mapping_expression_builds_and_maps_on_a_small_stack()
+    {
+        var source = Expression.Parameter(typeof(Flat));
+        Expression body = Expression.Property(source, "Value");
+        for (int i = 0; i < 10_000; i++)
+        {
+            body = Expression.Add(body, Expression.Constant(1));
+        }
+        var lambda = Expression.Lambda<Func<Flat, int>>(body, source);
+        int mapped = 0;
+        Exception error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                mapped = Create(cfg => cfg.CreateMap<Flat, FlatDto>().MaxDepth(3).ForMember(d => d.Value, o => o.MapFrom(lambda)))
+                    .Map<FlatDto>(new Flat { Value = 1 }).Value;
+            }
+            catch (Exception exception)
+            {
+                error = exception;
+            }
+        }, 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        error.ShouldBeNull();
+        mapped.ShouldBe(10_001);
     }
 }
