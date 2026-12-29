@@ -486,10 +486,61 @@ public class ExpressionResolver(LambdaExpression lambda) : LambdaValueResolver(l
             return nullCheckedExpression;
         }
         var defaultExpression = configuration.Default(mapFrom.Type);
-        return TryCatch(mapFrom, Catch(typeof(NullReferenceException), defaultExpression), Catch(typeof(ArgumentNullException), defaultExpression));
+        return TryCatch(NullReceiverVisitor.Check(mapFrom, defaultExpression), Catch(typeof(NullReferenceException), defaultExpression),
+            Catch(typeof(ArgumentNullException), defaultExpression));
     }
     public MemberInfo GetSourceMember(MemberMap _) => Lambda.GetMember();
     public LambdaExpression ProjectToExpression => Lambda;
+
+    // Leaves the expression with the default value where a null receiver would throw a NullReferenceException,
+    // so that a null relation costs no exception. The catch blocks stay for the cases that are not checked here.
+    sealed class NullReceiverVisitor(LabelTarget end, Expression defaultValue) : ExpressionVisitor
+    {
+        public static Expression Check(Expression body, Expression defaultValue)
+        {
+            var end = Label(body.Type);
+            var result = new NullReceiverVisitor(end, defaultValue).Visit(body);
+            return result == body ? body : Label(end, result);
+        }
+
+        public override Expression Visit(Expression node) => CannotHoldAJump(node) ? node : base.Visit(node);
+
+        // the compiler cannot save the stack around a jump below these, so such a subtree stays as it is
+        static bool CannotHoldAJump(Expression node) => node switch
+        {
+            MemberExpression member => IsStruct(member.Expression),
+            MethodCallExpression call => IsStruct(call.Object) || HasByRef(call.Method),
+            IndexExpression index => IsStruct(index.Object),
+            BinaryExpression binary => HasByRef(binary.Method),
+            UnaryExpression unary => HasByRef(unary.Method),
+            NewExpression creation => HasByRef(creation.Constructor),
+            _ => false
+        };
+
+        static bool IsStruct(Expression instance) => instance is { Type.IsValueType: true } && Type.GetTypeCode(instance.Type) == TypeCode.Object;
+
+        static bool HasByRef(MethodBase method) => method != null && Array.Exists(method.GetParameters(), p => p.ParameterType.IsByRef);
+
+        // a delegate or a nested query has its own null handling, and so does a try block of a handmade expression
+        protected override Expression VisitLambda<T>(Expression<T> node) => node;
+        protected override Expression VisitTry(TryExpression node) => node;
+
+        protected override Expression VisitMember(MemberExpression node) =>
+            IsChecked(node.Expression) ? WithReceiver(node.Expression, receiver => node.Update(receiver)) : base.VisitMember(node);
+
+        // the runtime evaluates the arguments before it finds a null receiver, so a call with arguments stays
+        protected override Expression VisitMethodCall(MethodCallExpression node) => node.Arguments.Count == 0 && IsChecked(node.Object) ?
+            WithReceiver(node.Object, receiver => node.Update(receiver, [])) : base.VisitMethodCall(node);
+
+        // a static member has no receiver
+        static bool IsChecked(Expression receiver) => receiver is { Type.IsValueType: false } and not (ConstantExpression or NewExpression);
+
+        Expression WithReceiver(Expression node, Func<Expression, Expression> use)
+        {
+            var receiver = Variable(node.Type, "receiver");
+            return Block([receiver], Assign(receiver, Visit(node)), IfThen(ReferenceEqual(receiver, Null), Return(end, defaultValue)), use(receiver));
+        }
+    }
 }
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract class ValueResolverConfig(Type concreteType, Type interfaceType, Expression instance, string sourceMemberName)
