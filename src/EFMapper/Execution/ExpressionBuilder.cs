@@ -174,6 +174,22 @@ public static class ExpressionBuilder
         return Expression.Call(ContextParameter, mapMethod, sourceParameter, destinationParameter, Constant(memberMap, typeof(MemberMap)));
     }
     public static Expression CheckContext(TypeMap typeMap) => typeMap.PreserveReferences || typeMap.MaxDepth > 0 ? CheckContextCall : null;
+    /// <summary>
+    /// The catch only stores the error, the throw follows after it. A throw inside a catch keeps the stack of its level,
+    /// so a deep map would use up the stack while an exception passes its levels.
+    /// </summary>
+    internal static Expression WrapException(Expression expression, Expression newException, CatchBlock[] catches)
+    {
+        var error = Variable(newException.Type, "mappingError");
+        var hasResult = expression.Type != typeof(void);
+        var result = hasResult ? Variable(expression.Type, "wrappedResult") : null;
+        catches[0] = Catch(ExceptionParameter, Block(typeof(void), Assign(error, newException)), WrapExceptionFilter);
+        var tryCatch = TryCatch(Block(typeof(void), hasResult ? Assign(result, expression) : expression), catches);
+        var throwError = IfThen(ReferenceNotEqual(error, Null), Throw(error));
+        // the block can reuse the local of another block, or run again in a loop of its caller
+        var noError = Assign(error, Expression.Default(error.Type));
+        return hasResult ? Block([error, result], noError, tryCatch, throwError, result) : Block([error], noError, tryCatch, throwError);
+    }
     public static Expression OverMaxDepth(TypeMap typeMap) => typeMap?.MaxDepth > 0 ? 
         Expression.Call(ContextParameter, OverTypeDepthMethod, Constant(typeMap)) : null;
     public static Expression NullSubstitute(this MemberMap memberMap, Expression sourceExpression) =>

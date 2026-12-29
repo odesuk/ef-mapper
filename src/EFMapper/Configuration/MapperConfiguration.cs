@@ -233,7 +233,7 @@ public sealed class MapperConfiguration : IGlobalConfiguration
                 var mapperSource = ToType(source, mapRequest.RuntimeTypes.SourceType);
                 var map = mapper.MapExpression(this, Configuration, mapRequest.MemberMap, mapperSource, ToType(checkNullValueTypeDest, runtimeDestinationType));
                 var newException = Call(MappingError, ExceptionParameter, Constant(mapRequest));
-                fullExpression = TryCatch(ToType(map, destinationType), Catch(ExceptionParameter, Throw(newException, destinationType), WrapExceptionFilter));
+                fullExpression = WrapException(ToType(map, destinationType), newException, [null]);
             }
             var profileMap = mapRequest.MemberMap?.Profile ?? Configuration;
             fullExpression = this.NullCheckSource(profileMap, source, destination, fullExpression, mapRequest.MemberMap);
