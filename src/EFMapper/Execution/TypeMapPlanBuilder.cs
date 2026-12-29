@@ -511,6 +511,11 @@ public class ExpressionResolver(LambdaExpression lambda) : LambdaValueResolver(l
         {
             MemberExpression member => !IsStruct(member.Expression),
             MethodCallExpression call => !IsStruct(call.Object) && !HasByRef(call.Method),
+            // the compiler does not save the stack for a jump below a user-defined && or || and a checked negation
+            BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse, Method: not null } => false,
+            UnaryExpression { NodeType: ExpressionType.NegateChecked } => false,
+            // a lifted operator method, as of decimal?, skips the right operand when the left one is null, and a jump would change that
+            BinaryExpression { IsLifted: true, Method: not null } => false,
             BinaryExpression binary => !IsAssignment(binary) && !HasByRef(binary.Method),
             UnaryExpression unary => !IsAssignment(unary) && !HasByRef(unary.Method),
             NewExpression creation => !HasByRef(creation.Constructor),

@@ -208,6 +208,58 @@ public class NullRelationTests
         mapper.Map<Result<string>>(new Holder()).V.ShouldBeNull();
     }
 
+    public class Truth
+    {
+        public bool Value;
+        public static bool operator true(Truth truth) => truth.Value;
+        public static bool operator false(Truth truth) => !truth.Value;
+        public static Truth operator &(Truth left, Truth right) => new() { Value = left.Value & right.Value };
+        public static Truth operator |(Truth left, Truth right) => new() { Value = left.Value | right.Value };
+    }
+
+    public class Truths
+    {
+        public Truth Left { get; set; }
+        public Truths Other { get; set; }
+    }
+
+    [Fact]
+    public void A_user_defined_logical_operator_maps_as_before()
+    {
+        var mapper = new MapperConfiguration(c => c.CreateMap<Truths, Result<string>>().ForMember(d => d.V,
+            o => o.MapFrom(s => (s.Left && s.Other.Left).Value + "," + (s.Left || s.Other.Left).Value))).CreateMapper();
+        var other = new Truths { Left = new() };
+        mapper.Map<Result<string>>(new Truths { Left = new() { Value = true }, Other = other }).V.ShouldBe("False,True");
+        mapper.Map<Result<string>>(new Truths { Left = new(), Other = other }).V.ShouldBe("False,False");
+        mapper.Map<Result<string>>(new Truths { Left = new() { Value = true } }).V.ShouldBeNull();
+    }
+
+    public class Price
+    {
+        public decimal? Amount { get; set; }
+        public int Count { get; set; }
+        public Price Other { get; set; }
+    }
+
+    [Fact]
+    public void A_null_operand_of_a_lifted_operator_still_skips_the_right_operand()
+    {
+        var mapper = new MapperConfiguration(c => c.CreateMap<Price, Result<string>>()
+            .ForMember(d => d.V, o => o.MapFrom(s => "[" + (s.Amount + s.Other.Amount) + "]"))).CreateMapper();
+        mapper.Map<Result<string>>(new Price()).V.ShouldBe("[]");
+        mapper.Map<Result<string>>(new Price { Amount = 1 }).V.ShouldBeNull();
+        mapper.Map<Result<string>>(new Price { Amount = 1, Other = new() { Amount = 2 } }).V.ShouldBe("[3]");
+    }
+
+    [Fact]
+    public void A_checked_negation_maps_as_before()
+    {
+        var mapper = new MapperConfiguration(c => c.CreateMap<Price, Result<int>>()
+            .ForMember(d => d.V, o => o.MapFrom(s => checked(-s.Other.Count)))).CreateMapper();
+        mapper.Map<Result<int>>(new Price { Other = new() { Count = 2 } }).V.ShouldBe(-2);
+        mapper.Map<Result<int>>(new Price()).V.ShouldBe(0);
+    }
+
     [Theory]
     [InlineData(ExpressionType.Assign, 5)]
     [InlineData(ExpressionType.AddAssign, 7)]
