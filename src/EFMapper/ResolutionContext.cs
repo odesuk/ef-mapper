@@ -1,16 +1,15 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 namespace EFMapper;
 /// <summary>
 /// Context information regarding resolution of a destination value
 /// </summary>
-public sealed class ResolutionContext : IInternalRuntimeMapper
+public sealed class ResolutionContext : IRuntimeMapper
 {
     private Dictionary<ContextCacheKey, object> _instanceCache;
-    private Dictionary<TypePair, int> _typeDepth;
-    private readonly IInternalRuntimeMapper _mapper;
+    private DepthSlot _depths, _lastDepth;
+    private readonly Mapper _mapper;
     private readonly IMappingOperationOptions _options;
-    internal ResolutionContext(IInternalRuntimeMapper mapper, IMappingOperationOptions options = null)
+    internal ResolutionContext(Mapper mapper, IMappingOperationOptions options = null)
     {
         _mapper = mapper;
         _options = options;
@@ -43,7 +42,6 @@ public sealed class ResolutionContext : IInternalRuntimeMapper
     /// Current mapper
     /// </summary>
     public IRuntimeMapper Mapper => this;
-    ResolutionContext IInternalRuntimeMapper.DefaultContext => _mapper.DefaultContext;
     /// <summary>
     /// Instance cache for resolving circular references
     /// </summary>
@@ -55,52 +53,52 @@ public sealed class ResolutionContext : IInternalRuntimeMapper
             return _instanceCache ??= [];
         }
     }
-    /// <summary>
-    /// Instance cache for resolving keeping track of depth
-    /// </summary>
-    private Dictionary<TypePair, int> TypeDepth
-    {
-        get
-        {
-            CheckDefault();
-            return _typeDepth ??= [];
-        }
-    }
     TDestination IMapperBase.Map<TDestination>(object source) => ((IMapperBase)this).Map(source, default(TDestination));
-    TDestination IMapperBase.Map<TSource, TDestination>(TSource source) => _mapper.Map(source, default(TDestination), this);
-    TDestination IMapperBase.Map<TSource, TDestination>(TSource source, TDestination destination) => _mapper.Map(source, destination, this);
-    object IMapperBase.Map(object source, Type sourceType, Type destinationType) => _mapper.Map(source, (object)null, this, sourceType, destinationType);
-    object IMapperBase.Map(object source, object destination, Type sourceType, Type destinationType) => _mapper.Map(source, destination, this, sourceType, destinationType);
-    TDestination IInternalRuntimeMapper.Map<TSource, TDestination>(TSource source, TDestination destination, ResolutionContext context,
-        Type sourceType, Type destinationType, MemberMap memberMap) => _mapper.Map(source, destination, context, sourceType, destinationType, memberMap);
+    TDestination IMapperBase.Map<TSource, TDestination>(TSource source) => _mapper.MapCore(source, default(TDestination), this);
+    TDestination IMapperBase.Map<TSource, TDestination>(TSource source, TDestination destination) => _mapper.MapCore(source, destination, this);
+    object IMapperBase.Map(object source, Type sourceType, Type destinationType) => _mapper.MapCore(source, (object)null, this, sourceType, destinationType);
+    object IMapperBase.Map(object source, object destination, Type sourceType, Type destinationType) => _mapper.MapCore(source, destination, this, sourceType, destinationType);
     internal object CreateInstance(Type type) => ServiceCtor()(type) ?? throw new EFMapperMappingException("Cannot create an instance of type " + type);
     private Func<Type, object> ServiceCtor() => _options?.ServiceCtor ?? _mapper.ServiceCtor;
     internal object GetDestination(object source, Type destinationType) => InstanceCache.GetValueOrDefault(new(source, destinationType));
     internal void CacheDestination(object source, Type destinationType, object destination) => InstanceCache[new(source, destinationType)] = destination;
     internal void IncrementTypeDepth(TypeMap typeMap)
     {
-        ref int depth = ref CollectionsMarshal.GetValueRefOrNullRef(TypeDepth, typeMap.Types);
-        // defensive: the emitted plan always calls OverTypeDepth first, which creates the key
-        if (Unsafe.IsNullRef(ref depth)) throw new KeyNotFoundException();
-        depth++;
+        // defensive: the emitted plan always calls OverTypeDepth first, which creates the slot
+        (FindDepth(typeMap.Types) ?? throw new KeyNotFoundException()).Depth++;
     }
     internal void DecrementTypeDepth(TypeMap typeMap)
     {
-        ref int depth = ref CollectionsMarshal.GetValueRefOrNullRef(TypeDepth, typeMap.Types);
-        if (Unsafe.IsNullRef(ref depth)) throw new KeyNotFoundException();
-        depth--;
+        (FindDepth(typeMap.Types) ?? throw new KeyNotFoundException()).Depth--;
     }
     internal bool OverTypeDepth(TypeMap typeMap)
     {
-        if (!TypeDepth.TryGetValue(typeMap.Types, out int depth))
+        return (FindDepth(typeMap.Types) ?? AddDepth(typeMap.Types)).Depth > typeMap.MaxDepth;
+    }
+    // A map asks for its own pair again and again. Links never change, so custom code that maps in parallel cannot make a ring of them.
+    private DepthSlot FindDepth(TypePair types)
+    {
+        CheckDefault();
+        var slot = _lastDepth;
+        if (slot?.Types == types)
         {
-            TypeDepth[typeMap.Types] = 1;
-            depth = 1;
+            return slot;
         }
-        return depth > typeMap.MaxDepth;
+        for (slot = _depths; slot != null && slot.Types != types; slot = slot.Next) ;
+        if (slot != null)
+        {
+            _lastDepth = slot;
+        }
+        return slot;
+    }
+    private DepthSlot AddDepth(TypePair types) => _lastDepth = _depths = new(types, _depths);
+    private sealed class DepthSlot(TypePair types, DepthSlot next)
+    {
+        public readonly TypePair Types = types;
+        public readonly DepthSlot Next = next;
+        public int Depth = 1;
     }
     internal bool IsDefault => this == _mapper.DefaultContext;
-    Func<Type, object> IInternalRuntimeMapper.ServiceCtor => ServiceCtor();
     internal static void CheckContext(ref ResolutionContext resolutionContext)
     {
         if (resolutionContext.IsDefault)
@@ -109,9 +107,9 @@ public sealed class ResolutionContext : IInternalRuntimeMapper
         }
     }
     internal TDestination MapInternal<TSource, TDestination>(TSource source, TDestination destination, MemberMap memberMap) =>
-        _mapper.Map(source, destination, this, memberMap: memberMap);
+        _mapper.MapCore(source, destination, this, memberMap: memberMap);
     internal object Map(object source, object destination, Type sourceType, Type destinationType, MemberMap memberMap) =>
-        _mapper.Map(source, destination, this, sourceType, destinationType, memberMap);
+        _mapper.MapCore(source, destination, this, sourceType, destinationType, memberMap);
     private void CheckDefault()
     {
         if (IsDefault)
