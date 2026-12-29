@@ -142,12 +142,12 @@ public sealed class CollectionMapper : IObjectMapper
     }
     private static Expression CreateNameValueCollection(Expression sourceExpression) =>
         New(typeof(NameValueCollection).GetConstructor([typeof(NameValueCollection)]), sourceExpression);
-    static class ArrayMapper
+    internal static class ArrayMapper
     {
         private static readonly MethodInfo ToArrayMethod = typeof(Enumerable).GetStaticMethod("ToArray");
         private static readonly MethodInfo CopyToMethod = typeof(Array).GetMethod("CopyTo", [typeof(Array), typeof(int)]);
         private static readonly MethodInfo CountMethod = typeof(Enumerable).StaticGenericMethod("Count", parametersCount: 1);
-        private static readonly MethodInfo MapMultidimensionalMethod = typeof(ArrayMapper).GetStaticMethod(nameof(MapMultidimensional));
+        internal static readonly MethodInfo MapMultidimensionalMethod = typeof(ArrayMapper).GetStaticMethod(nameof(MapMultidimensional));
         private static readonly ParameterExpression Index = Variable(typeof(int), "destinationArrayIndex");
         private static readonly BinaryExpression ResetIndex = Assign(Index, Zero);
         private static readonly ReadOnlyCollection<Expression> IncrementIndex = PostIncrementAssign(Index).ToReadOnly<Expression>();

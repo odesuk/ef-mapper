@@ -58,7 +58,7 @@ public sealed class TypeMap
     public static Exception MissingMapException(Type sourceType, Type destinationType)
         => new InvalidOperationException($"Missing map from {sourceType} to {destinationType}. Create using CreateMap<{sourceType.Name}, {destinationType.Name}>.");
     public bool Projection { get; set; }
-    public LambdaExpression MapExpression { get; private set; }
+    public LambdaExpression MapExpression { get; internal set; }
     public Expression Invoke(Expression source, Expression destination) =>
         Expression.Invoke(MapExpression, ToType(source, SourceType), ToType(destination, DestinationType), ContextParameter);
     internal bool CanConstructorMap() => Profile.ConstructorMappingEnabled && !DestinationType.IsAbstract &&

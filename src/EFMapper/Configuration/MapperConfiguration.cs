@@ -134,6 +134,11 @@ public sealed class MapperConfiguration : IGlobalConfiguration
                 typeMap.Seal(this);
             }
             _features.Seal(this);
+            // shortcut: the closed maps of an open generic map and the plans of a custom mapper do not exist yet, so they keep all counters
+            if (!_hasOpenMaps && Array.TrueForAll(_mappers, mapper => mapper.GetType().Assembly == typeof(MapperConfiguration).Assembly))
+            {
+                DepthElision.Apply(_configuredMaps.Values);
+            }
         }
         void GetDerivedTypeMaps(TypeMap typeMap, List<TypeMap> typeMaps)
         {
@@ -424,7 +429,7 @@ public sealed class MapperConfiguration : IGlobalConfiguration
             }
         }
     }
-    IEnumerable<IObjectMapper> IGlobalConfiguration.GetMappers() => _mappers;
+    IEnumerable<IObjectMapper> IGlobalConfiguration.GetMappers() => Array.AsReadOnly(_mappers);
     TypeMap[] IGlobalConfiguration.GetIncludedTypeMaps(IReadOnlyCollection<TypePair> includedTypes)
     {
         if (includedTypes.Count == 0)

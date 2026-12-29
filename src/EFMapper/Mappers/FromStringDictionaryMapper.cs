@@ -2,7 +2,7 @@ using StringDictionary = System.Collections.Generic.IDictionary<string, object>;
 namespace EFMapper.Internal.Mappers;
 public sealed class FromStringDictionaryMapper : IObjectMapper
 {
-    private static readonly MethodInfo MapDynamicMethod = typeof(FromStringDictionaryMapper).GetStaticMethod(nameof(MapDynamic));
+    internal static readonly MethodInfo MapDynamicMethod = typeof(FromStringDictionaryMapper).GetStaticMethod(nameof(MapDynamic));
     public bool IsMatch(TypePair context) => typeof(StringDictionary).IsAssignableFrom(context.SourceType);
     public Expression MapExpression(IGlobalConfiguration configuration, ProfileMap profileMap, MemberMap memberMap,
         Expression sourceExpression, Expression destExpression) =>
