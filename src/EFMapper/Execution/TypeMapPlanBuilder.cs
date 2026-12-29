@@ -519,7 +519,9 @@ public class ExpressionResolver(LambdaExpression lambda) : LambdaValueResolver(l
             BinaryExpression binary => !IsAssignment(binary) && !HasByRef(binary.Method),
             UnaryExpression unary => !IsAssignment(unary) && !HasByRef(unary.Method),
             NewExpression creation => !HasByRef(creation.Constructor),
-            ConditionalExpression or TypeBinaryExpression or NewArrayExpression or MemberInitExpression or ListInitExpression => true,
+            // a nested binding on a readonly struct field writes to a copy, and a jump would change that
+            MemberInitExpression init => init.Bindings.All(b => b is MemberAssignment),
+            ConditionalExpression or TypeBinaryExpression or NewArrayExpression or ListInitExpression => true,
             _ => false
         };
 

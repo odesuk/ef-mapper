@@ -260,6 +260,21 @@ public class NullRelationTests
         mapper.Map<Result<int>>(new Price()).V.ShouldBe(0);
     }
 
+    public class ReadOnlyBox
+    {
+        public readonly Point Point;
+    }
+
+    [Fact]
+    public void A_nested_binding_on_a_readonly_struct_field_maps_as_before()
+    {
+        var order = Expression.Parameter(typeof(Order));
+        var box = Expression.MemberInit(Expression.New(typeof(ReadOnlyBox)), Expression.MemberBind(typeof(ReadOnlyBox).GetField(nameof(ReadOnlyBox.Point)),
+            Expression.Bind(typeof(Point).GetProperty(nameof(Point.Owner)), Expression.Property(Expression.Property(order, nameof(Order.Customer)), nameof(Customer.Parent)))));
+        var mapper = Create(Expression.Lambda<Func<Order, ReadOnlyBox>>(box, order));
+        mapper.Map<Result<ReadOnlyBox>>(new Order { Customer = new() { Parent = new() } }).V.Point.Owner.ShouldBeNull();
+    }
+
     [Theory]
     [InlineData(ExpressionType.Assign, 5)]
     [InlineData(ExpressionType.AddAssign, 7)]
